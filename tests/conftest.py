@@ -35,6 +35,8 @@ def _use_fast_test_backends(monkeypatch):
     monkeypatch.setattr(settings, "vector_store_backend", "in-memory")
     monkeypatch.setattr(settings, "reranker_backend", "overlap")
     monkeypatch.setattr(settings, "agent_enabled", False)
+    monkeypatch.setattr(settings, "transcriber_backend", "fake")
+    monkeypatch.setattr(settings, "video_chunk_duration", 45.0)
 
 @pytest.fixture
 def db_session_factory(tmp_path):

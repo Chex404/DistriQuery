@@ -81,4 +81,7 @@ class Settings:
         float(os.environ["RERANKER_MIN_SCORE"]) if "RERANKER_MIN_SCORE" in os.environ else None
     )
 
+    # Phase 6/H completion: RAGAS-style generation-quality judging
+    judge_backend: str = os.environ.get("JUDGE_BACKEND", "fake")
+
 settings = Settings()
