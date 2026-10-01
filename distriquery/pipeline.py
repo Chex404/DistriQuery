@@ -84,7 +84,9 @@ class Pipeline:
         self.vector_store = vector_store if vector_store is not None else InMemoryVectorStore()
         self.retriever = HybridRetriever(self.embedder, self.vector_store)
         self.reranker = reranker or get_reranker(
-            self.settings.reranker_backend, model_name=self.settings.cross_encoder_model
+            self.settings.reranker_backend, 
+            model_name=self.settings.cross_encoder_model,
+            min_score=self.settings.reranker_min_score,
         )
         self.query_planner = query_planner or HeuristicQueryPlanner()
         self.multi_hop_retriever = MultiHopRetriever(self.retriever, max_hops=self.settings.max_hops)

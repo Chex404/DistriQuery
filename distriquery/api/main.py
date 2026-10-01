@@ -22,7 +22,7 @@ from distriquery.api.auth import get_current_tenant
 from distriquery.config import settings
 from distriquery.db.models import Document, Tenant
 from distriquery.db.session import get_db
-from distriquery.loader import SUPPORTED_EXTENSIONS
+from distriquery.content_type import is_supported_file
 from distriquery.pipeline import Pipeline
 from distriquery.tenancy import get_pipeline_for_tenant
 
@@ -71,13 +71,13 @@ def upload_document(
     tenant: Tenant = Depends(get_current_tenant),
     producer=Depends(get_kafka_producer),
 ):
-    extension = Path(file.filename).suffix.lower()
-    if extension not in SUPPORTED_EXTENSIONS:
+    if not is_supported_file(file.filename):
+        extension = Path(file.filename).suffix.lower()
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported file type '{extension}'. Supported: {sorted(SUPPORTED_EXTENSIONS)}",
+            detail=f"Unsupported file type '{extension}'.",
         )
-
+    
     tenant_dir = _upload_dir() / str(tenant.id)
     tenant_dir.mkdir(parents=True, exist_ok=True)
     dest_path = tenant_dir / file.filename

@@ -13,11 +13,13 @@ Two separate concerns, deliberately kept as two functions:
   consumer loop actually calls.
 """
 
+
 import time
 
 from distriquery.db.models import Document, ProcessedEvent
 from distriquery.db.session import SessionLocal
 from distriquery.tenancy import get_pipeline_for_tenant
+from distriquery.content_type import is_video_file
 
 
 def process_event(event: dict, db=None) -> int:
@@ -37,8 +39,11 @@ def process_event(event: dict, db=None) -> int:
             return document.chunk_count if document is not None else 0
 
         pipeline = get_pipeline_for_tenant(tenant_id)
-        chunk_count = pipeline.ingest_document(path)
-
+        if is_video_file(path):
+            chunk_count = pipeline.ingest_video(path)
+        else:
+            chunk_count = pipeline.ingest_document(path)
+            
         document = db.query(Document).filter(Document.id == document_id).one_or_none()
         if document is not None:
             document.status = "ingested"

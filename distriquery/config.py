@@ -68,4 +68,17 @@ class Settings:
     agent_enabled: bool = os.environ.get("AGENT_ENABLED", "false").lower() == "true"
     max_hops: int = _env_int("MAX_HOPS", 2)
 
+    # Phase 7: video-RAG
+    transcriber_backend: str = os.environ.get("TRANSCRIBER_BACKEND", "fake")
+    whisper_model_size: str = os.environ.get("WHISPER_MODEL_SIZE", "base")
+    video_chunk_duration: float = float(os.environ.get("VIDEO_CHUNK_DURATION", "45.0"))
+
+    # Optional override for the reranker's relevance floor. Left as None
+    # by default so each reranker backend uses its own sensible default
+    # (see reranker.py) — the two scales aren't comparable, so this should
+    # only be set if you've actually tuned a value for your specific backend.
+    reranker_min_score: float = (
+        float(os.environ["RERANKER_MIN_SCORE"]) if "RERANKER_MIN_SCORE" in os.environ else None
+    )
+
 settings = Settings()

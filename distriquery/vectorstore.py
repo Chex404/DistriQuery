@@ -132,7 +132,7 @@ class QdrantVectorStore(VectorStore):
                 id=chunk.chunk_id,  # deterministic uuid5 (chunker.py) — a valid Qdrant point ID,
                                     # and upserting the same ID again overwrites rather than duplicates
                 vector=vector.tolist(),
-                payload={"text": chunk.text, "source": chunk.source, "position": chunk.position},
+                payload={"text": chunk.text, "source": chunk.source, "position": chunk.position, "metadata": chunk.metadata},
             )
             for chunk, vector in zip(chunks, vectors)
         ]
@@ -152,6 +152,7 @@ class QdrantVectorStore(VectorStore):
                     text=point.payload["text"],
                     source=point.payload["source"],
                     position=point.payload["position"],
+                    metadata=point.payload.get("metadata", {}),
                 ),
                 score=point.score,
             )
@@ -180,6 +181,7 @@ class QdrantVectorStore(VectorStore):
                         text=point.payload["text"],
                         source=point.payload["source"],
                         position=point.payload["position"],
+                        metadata=point.payload.get("metadata", {}),
                     )
                 )
             if offset is None:
