@@ -1,25 +1,30 @@
 """Retrieval.
 
-DenseRetriever: Phase A's original, dense-only retrieval — embed the
-query, search the vector store, return the top-k chunks. Kept as-is,
-still used directly by tests that want to isolate dense-only behavior.
+DenseRetriever: Phase A's original, dense-only retrieval.
 
 HybridRetriever (Phase E): fuses dense and BM25 rankings via Reciprocal
-Rank Fusion (Theory Primer, Part 1.5). Each method has a distinct blind
-spot — BM25 misses semantically-related-but-lexically-different text;
-dense embeddings miss exact rare terms (error codes, proper nouns) the
-embedding model undertrained on (Part 1.2/1.3). Fusing both, rather than
-picking one, is the standard production pattern for exactly this reason.
-This is what Pipeline now uses by default.
+Rank Fusion (Theory Primer, Part 1.5). This is what Pipeline uses by
+default.
+
+source_filter (added after a user question about scoping queries to one
+document): optional, defaults to None everywhere so every existing call
+site and test is completely unaffected. When given, it's a
+case-insensitive SUBSTRING match against each chunk's source path — so
+"videoplayback" matches "uploads\\2\\videoplayback.mp4" without the
+caller needing to know the exact stored path. This is NOT a replacement
+for the reranker's relevance floor — it's a deliberate, opt-in scoping
+choice a caller makes (e.g. "summarize THIS specific video"), not an
+automatic guess at which document a question is "about". Both can be
+used together: scope to one source AND still filter by relevance within it.
 """
 
-from typing import List
+from typing import List, Optional
 
 from distriquery.embedder import Embedder
 from distriquery.sparse_retrieval import BM25Index
 from distriquery.vectorstore import InMemoryVectorStore, SearchResult, VectorStore
 
-RRF_K = 60  # standard constant from the RRF literature
+RRF_K = 60
 
 
 class DenseRetriever:
@@ -46,8 +51,11 @@ class HybridRetriever:
         self._vector_store = vector_store
         self._candidate_multiplier = candidate_multiplier
 
-    def retrieve(self, query: str, top_k: int = 4) -> List[SearchResult]:
-        candidate_k = max(top_k * self._candidate_multiplier, 20)
+    def retrieve(
+        self, query: str, top_k: int = 4, source_filter: Optional[str] = None
+    ) -> List[SearchResult]:
+        corpus_size = len(self._vector_store)
+        candidate_k = corpus_size if source_filter else max(top_k * self._candidate_multiplier, 20)
 
         query_vector = self._embedder.embed([query])[0]
         dense_results = self._vector_store.search(query_vector, top_k=candidate_k)
@@ -55,6 +63,12 @@ class HybridRetriever:
         dense_ranked_ids = [r.chunk.chunk_id for r in dense_results]
 
         all_chunks = self._vector_store.get_all_chunks()
+        if source_filter:
+            needle = source_filter.lower()
+            all_chunks = [c for c in all_chunks if needle in c.source.lower()]
+            matching_ids = {c.chunk_id for c in all_chunks}
+            dense_ranked_ids = [cid for cid in dense_ranked_ids if cid in matching_ids]
+
         bm25_index = BM25Index(all_chunks)
         bm25_results = bm25_index.search(query, top_k=candidate_k)
         bm25_by_id = {r.chunk.chunk_id: r for r in bm25_results}

@@ -143,6 +143,7 @@ class Pipeline:
         top_k: int = None,
         rerank: bool = None,
         use_agent: bool = None,
+        source_filter: str = None,
     ) -> AnswerPayload:
         top_k = top_k or self.settings.top_k
         rerank = self.settings.reranking_enabled if rerank is None else rerank
@@ -167,18 +168,18 @@ class Pipeline:
 
         if decision.strategy == "multi_hop":
             shortlist_k = max(top_k * self.settings.rerank_shortlist_multiplier, 20) if rerank else top_k
-            shortlist = self.multi_hop_retriever.retrieve(question, top_k=shortlist_k)
+            shortlist = self.multi_hop_retriever.retrieve(question, top_k=shortlist_k, source_filter=source_filter)
             strategy_label = "multi_hop"
         else:
             shortlist_k = max(top_k * self.settings.rerank_shortlist_multiplier, 20) if rerank else top_k
-            shortlist = self.retriever.retrieve(question, top_k=shortlist_k)
+            shortlist = self.retriever.retrieve(question, top_k=shortlist_k, source_filter=source_filter)
             strategy_label = "hybrid"
 
         retrieval_ms = (time.perf_counter() - start) * 1000
 
         if rerank:
             rerank_start = time.perf_counter()
-            results: List[SearchResult] = self.reranker.rerank(question, shortlist, top_k=top_k)
+            results: List[SearchResult] = self.reranker.rerank(question, shortlist, top_k=top_k, apply_floor=(source_filter is None))
             rerank_ms = (time.perf_counter() - rerank_start) * 1000
         else:
             results = shortlist[:top_k]

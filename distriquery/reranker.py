@@ -18,6 +18,17 @@ not just sit cosmetically in the citations list. Each reranker's min_score
 lives on ITS OWN scale (term-overlap count vs. cross-encoder logit), so
 it's a per-instance constructor argument, not one shared value — these
 two scores are not comparable to each other.
+
+apply_floor (added after a second real gap: combining source_filter with
+a vague, task-style query like "summarize this" returned zero citations,
+because the floor independently re-judged the one candidate
+source_filter had already explicitly selected, and excluded it for
+sharing no literal words with the query). When a caller explicitly scopes
+retrieval to one source, that scoping choice IS the relevance signal —
+the floor should only protect against padding when searching the WHOLE
+corpus with no explicit scope. Pipeline passes apply_floor=(source_filter
+is None), so the floor's default behavior for ordinary open-corpus
+queries is completely unchanged.
 """
 
 from abc import ABC, abstractmethod
@@ -55,7 +66,9 @@ def _significant_terms(text: str) -> set:
 
 class Reranker(ABC):
     @abstractmethod
-    def rerank(self, query: str, results: List[SearchResult], top_k: int) -> List[SearchResult]:
+    def rerank(
+        self, query: str, results: List[SearchResult], top_k: int, apply_floor: bool = True
+    ) -> List[SearchResult]:
         raise NotImplementedError
 
 
@@ -73,7 +86,9 @@ class OverlapReranker(Reranker):
     def __init__(self, min_score: float = 1.0):
         self._min_score = min_score
 
-    def rerank(self, query: str, results: List[SearchResult], top_k: int) -> List[SearchResult]:
+    def rerank(
+        self, query: str, results: List[SearchResult], top_k: int, apply_floor: bool = True
+    ) -> List[SearchResult]:
         if not results:
             return []
 
@@ -83,7 +98,8 @@ class OverlapReranker(Reranker):
             chunk_terms = _significant_terms(result.chunk.text)
             return len(query_terms & chunk_terms)
 
-        filtered = [r for r in results if overlap_score(r) >= self._min_score]
+        effective_min_score = self._min_score if apply_floor else 0
+        filtered = [r for r in results if overlap_score(r) >= effective_min_score]
         reranked = sorted(filtered, key=overlap_score, reverse=True)
         return reranked[:top_k]
 
@@ -105,16 +121,19 @@ class CrossEncoderReranker(Reranker):
         self._model = CrossEncoder(model_name)
         self._min_score = min_score
 
-    def rerank(self, query: str, results: List[SearchResult], top_k: int) -> List[SearchResult]:
+    def rerank(
+        self, query: str, results: List[SearchResult], top_k: int, apply_floor: bool = True
+    ) -> List[SearchResult]:
         if not results:
             return []
 
         pairs = [(query, r.chunk.text) for r in results]
         scores = self._model.predict(pairs)
 
-        scored = [(r, s) for r, s in zip(results, scores) if s >= self._min_score]
+        effective_min_score = self._min_score if apply_floor else float("-inf")
+        scored = [(r, s) for r, s in zip(results, scores) if s >= effective_min_score]
         scored.sort(key=lambda pair: -pair[1])
-        return [SearchResult(chunk=r.chunk, score=float(s)) for r, s in scored[: top_k]]
+        return [SearchResult(chunk=r.chunk, score=float(s)) for r, s in scored[:top_k]]
 
 
 def get_reranker(

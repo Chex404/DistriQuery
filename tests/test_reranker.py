@@ -104,6 +104,29 @@ def test_get_reranker_factory_uses_sensible_default_when_not_specified():
     reranker = get_reranker("overlap")
     assert reranker._min_score == 1.0
 
+def test_apply_floor_true_is_the_default_and_matches_old_behavior():
+    results = [_make_result("a", "completely irrelevant text with no overlap")]
+    reranker = OverlapReranker()
+
+    reranked = reranker.rerank("unrelated query terms", results, top_k=4)
+
+    assert reranked == []
+
+
+def test_apply_floor_false_keeps_zero_overlap_results():
+    video_chunk_text = (
+        "First at 10 a hit and run caught on camera the vehicle at the "
+        "center of this crash stolen from an 80 year old woman"
+    )
+    results = [_make_result("video", video_chunk_text)]
+    reranker = OverlapReranker()
+
+    without_floor = reranker.rerank("summarize this", results, top_k=4, apply_floor=False)
+    with_floor = reranker.rerank("summarize this", results, top_k=4, apply_floor=True)
+
+    assert with_floor == []
+    assert len(without_floor) == 1
+    assert without_floor[0].chunk.chunk_id == "video"
 
 def test_shared_stopwords_alone_do_not_count_as_overlap():
     """Regression test for a real gap found while testing the min_score fix

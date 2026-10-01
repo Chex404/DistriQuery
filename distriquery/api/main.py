@@ -57,7 +57,7 @@ class QueryRequest(BaseModel):
     top_k: Optional[int] = None
     rerank: Optional[bool] = None
     use_agent: Optional[bool] = None
-
+    source: Optional[str] = None
 
 @app.get("/health")
 def health():
@@ -151,6 +151,6 @@ def query(
         raise HTTPException(status_code=400, detail="'question' must not be empty")
 
     payload = pipeline.answer(
-        request.question, top_k=request.top_k, rerank=request.rerank, use_agent=request.use_agent
+        request.question, top_k=request.top_k, rerank=request.rerank, use_agent=request.use_agent, source_filter=request.source
     )
     return payload.to_dict()

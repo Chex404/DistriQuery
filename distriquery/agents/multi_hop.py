@@ -19,13 +19,13 @@ class MultiHopRetriever:
         self._retriever = retriever
         self._max_hops = max_hops
 
-    def retrieve(self, query: str, top_k: int = 4) -> List[SearchResult]:
+    def retrieve(self, query: str, top_k: int = 4, source_filter: str = None) -> List[SearchResult]:
         seen_ids = set()
         merged: List[SearchResult] = []
         hop_query = query
 
         for _ in range(self._max_hops):
-            hop_results = self._retriever.retrieve(hop_query, top_k=top_k)
+            hop_results = self._retriever.retrieve(hop_query, top_k=top_k, source_filter=source_filter)
 
             for result in hop_results:
                 if result.chunk.chunk_id not in seen_ids:
