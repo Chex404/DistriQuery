@@ -24,7 +24,7 @@ def main():
     settings = Settings(
         chunk_size=500,
         chunk_overlap=50,
-        top_k=4,
+        top_k=3,
         embedding_backend="hashing",
         embedding_dim=128,
         llm_backend="fake",
@@ -38,7 +38,7 @@ def main():
     print(f"Ingested {SAMPLE_TXT_SOURCE} -> {chunk_count} chunks")
     print(f"Golden set: {len(SAMPLE_TXT_GOLDEN_SET)} queries\n")
 
-    print(f"{'Strategy':<12} {'Precision@4':<13} {'Recall@4':<11} {'MRR':<8}")
+    print(f"{'Strategy':<12} {'Precision@3':<13} {'Recall@3':<11} {'MRR':<8}")
     print("-" * 46)
 
     for name, builder in STRATEGIES.items():

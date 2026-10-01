@@ -39,10 +39,17 @@ def agentic_strategy(pipeline: Pipeline):
 
     return retrieve
 
+def agentic_no_rerank_strategy(pipeline: Pipeline):
+    def retrieve(query, top_k):
+        payload = pipeline.answer(query, top_k = top_k, use_agent = True, rerank = False)
+        return [c.position for c in payload.citations]
+    return retrieve
 
 STRATEGIES = {
     "naive": naive_strategy,
     "hybrid": hybrid_strategy,
     "reranked": reranked_strategy,
     "agentic": agentic_strategy,
+    "agentic (no rerank)": agentic_no_rerank_strategy,
 }
+

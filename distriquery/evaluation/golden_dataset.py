@@ -34,4 +34,11 @@ SAMPLE_TXT_GOLDEN_SET = [
         relevant_positions={0},
         notes="Position 0 is the project overview describing it as distributed and multi-tenant.",
     ),
+    GoldenExample(
+        query="Compare the ingestion pipeline and the query pipeline",
+        relevant_positions={1, 2},
+        notes="Contains 'compare' — triggers the planner's multi_hop routing. Relevant to "
+              "both position 1 (ingestion) and position 2 (query), unlike every other "
+              "example in this set which has exactly one relevant chunk.",
+    ),
 ]

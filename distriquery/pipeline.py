@@ -29,6 +29,8 @@ from distriquery.loader import load_document
 from distriquery.reranker import Reranker, get_reranker
 from distriquery.retriever import HybridRetriever
 from distriquery.vectorstore import InMemoryVectorStore, SearchResult, VectorStore
+from distriquery.video.chunker import chunk_transcript
+from distriquery.video.transcriber import get_transcriber
 
 
 @dataclass
@@ -37,6 +39,8 @@ class Citation:
     source: str
     position: int
     snippet: str
+    start_time: float = None
+    end_time: float = None
 
 
 @dataclass
@@ -100,6 +104,29 @@ class Pipeline:
         # chunks — a real bug Phase I's experiments found and confirmed.
         # Safe to call even on a brand-new source (deletes nothing).
         self.vector_store.delete_by_source(document.source)
+
+        if not chunks:
+            return 0
+
+        vectors = self.embedder.embed([c.text for c in chunks])
+        self.vector_store.add(chunks, vectors)
+        return len(chunks)
+
+    def ingest_video(self, path: str, transcriber=None) -> int:
+        """Transcribe, temporally chunk, embed, and store a video/audio
+        file. Mirrors ingest_document() exactly — only how chunks are
+        produced differs; embedding and storage are identical, since a
+        video Chunk looks exactly like a text Chunk downstream.
+        """
+        transcriber = transcriber or get_transcriber(
+            self.settings.transcriber_backend, model_size=self.settings.whisper_model_size
+        )
+        transcript = transcriber.transcribe(path)
+        chunks = chunk_transcript(
+            transcript, source=path, max_chunk_duration=self.settings.video_chunk_duration
+        )
+
+        self.vector_store.delete_by_source(path)
 
         if not chunks:
             return 0
@@ -171,6 +198,8 @@ class Pipeline:
                 source=r.chunk.source,
                 position=r.chunk.position,
                 snippet=r.chunk.text[:200],
+                start_time=r.chunk.metadata.get("start_time"),
+                end_time=r.chunk.metadata.get("end_time"),
             )
             for r in results
         ]
