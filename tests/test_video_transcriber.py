@@ -52,3 +52,16 @@ def test_get_transcriber_factory_fake():
 def test_get_transcriber_factory_unknown_backend_raises():
     with pytest.raises(ValueError):
         get_transcriber("not-a-real-backend")
+
+def test_get_transcriber_factory_fake_backend_ignores_model_size():
+    transcriber = get_transcriber("fake", model_size="base")  # must not raise
+
+    transcript = transcriber.transcribe("any_path.mp4")
+    assert len(transcript.segments) > 0
+
+
+def test_get_transcriber_factory_fake_backend_uses_sensible_default_script():
+    transcriber = get_transcriber("fake")  # no script given at all
+
+    transcript = transcriber.transcribe("any_path.mp4")
+    assert len(transcript.segments) > 0

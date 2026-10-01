@@ -18,7 +18,7 @@ this project:
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import List
+from typing import List, Optional
 
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 
@@ -99,9 +99,21 @@ class WhisperTranscriber(Transcriber):
         return Transcript(segments=segments)
 
 
-def get_transcriber(backend: str, **kwargs) -> Transcriber:
+def get_transcriber(
+    backend: str, model_size: str = "base", script: Optional[str] = None
+) -> Transcriber:
+    """Each backend takes different arguments (FakeTranscriber needs a
+    script to fake-transcribe; WhisperTranscriber needs a model size) —
+    this explicitly routes only the relevant argument to each, rather
+    than blindly forwarding everything to both. Blind forwarding was a
+    real bug: Pipeline.ingest_video() always passes model_size, which
+    FakeTranscriber doesn't accept at all, so TRANSCRIBER_BACKEND=fake
+    crashed immediately before this fix.
+    """
     if backend == "fake":
-        return FakeTranscriber(**kwargs)
+        if script is None:
+            script = "This is placeholder fake transcript content for testing purposes."
+        return FakeTranscriber(script=script)
     if backend == "whisper":
-        return WhisperTranscriber(**kwargs)
+        return WhisperTranscriber(model_size=model_size)
     raise ValueError(f"Unknown transcriber backend: {backend}")
