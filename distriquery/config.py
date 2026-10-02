@@ -103,4 +103,11 @@ class Settings:
     semantic_cache_enabled: bool = os.environ.get("SEMANTIC_CACHE_ENABLED", "false").lower() == "true"
     semantic_cache_threshold: float = float(os.environ.get("SEMANTIC_CACHE_THRESHOLD", "0.95"))
 
+    
+    # Phase 7 extension: CLIP-based visual search (the third piece of the
+    # original Video-RAG vision — Whisper and OCR came first)
+    clip_backend: str = os.environ.get("CLIP_BACKEND", "fake")
+    clip_model: str = os.environ.get("CLIP_MODEL", "clip-ViT-B-32")
+    clip_frame_interval: float = float(os.environ.get("CLIP_FRAME_INTERVAL", "10.0"))
+
 settings = Settings()

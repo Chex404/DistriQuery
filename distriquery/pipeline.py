@@ -35,6 +35,7 @@ from distriquery.video.enrich import enrich_transcript_with_ocr
 from distriquery.video.ocr import get_ocr_extractor
 from distriquery.agents.planner import get_query_planner
 from distriquery.semantic_cache import SemanticCache
+from distriquery.visual_index import build_visual_index_from_video, get_clip_encoder
 
 @dataclass
 class Citation:
@@ -120,6 +121,7 @@ class Pipeline:
         )
 
         self.multi_hop_retriever = MultiHopRetriever(self.retriever, max_hops=self.settings.max_hops)
+        self.visual_indexes = {}  # video_path -> VisualFrameIndex, built on demand
 
     def ingest_document(self, path: str) -> int:
         document = load_document(path)
@@ -302,3 +304,29 @@ class Pipeline:
                 }
             },
         )
+
+    def build_visual_index(self, video_path: str, output_dir: str) -> int:
+        """Extracts and CLIP-encodes frames from a video, enabling
+        search_visual() for it. Separate from ingest_video() — this adds
+        a new, complementary search capability rather than feeding into
+        the existing text-chunk retrieval flow.
+        """
+        encoder = get_clip_encoder(self.settings.clip_backend, model_name=self.settings.clip_model)
+        index = build_visual_index_from_video(
+            video_path, encoder, output_dir, frame_interval_seconds=self.settings.clip_frame_interval
+        )
+        self.visual_indexes[video_path] = index
+        return len(index)
+
+    def search_visual(self, video_path: str, text_query: str, top_k: int = 3, min_score: float = None):
+        """Searches a PREVIOUSLY built visual index (via build_visual_index())
+        for a specific video. Returns (VisualFrame, score) pairs, not an
+        AnswerPayload — this is a direct similarity search, not a
+        retrieve-then-generate flow. min_score is passed straight through
+        to VisualFrameIndex.search() — see visual_index.py for why a
+        universal default isn't set here.
+        """
+        index = self.visual_indexes.get(video_path)
+        if index is None:
+            return []
+        return index.search(text_query, top_k=top_k, min_score=min_score)
