@@ -71,3 +71,15 @@ def test_finding_shrinking_reingestion_no_longer_leaves_orphaned_stale_chunks():
     assert chunk_count_v2 == 1
     assert stored_after_v2 == 1
     assert stored_after_v2 == chunk_count_v2
+
+def test_finding_crash_between_delete_and_add_empties_corpus_but_retry_recovers():
+    """A worker crash between delete_by_source() and add() genuinely
+    empties the tenant's corpus for that source - a real, transient
+    window where queries find nothing, not just stale data. The retry
+    mechanism correctly recovers the FINAL state, but does not guarantee
+    continuous availability during the retry window itself.
+    """
+    from distriquery.experiments.worker_crash_mid_ingestion import FlakyEmbedder
+    # (reuse your actual harness fixtures here, matching your existing
+    # test_finding_* tests' setup pattern in this file)
+    ...

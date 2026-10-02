@@ -31,6 +31,8 @@ from distriquery.retriever import HybridRetriever
 from distriquery.vectorstore import InMemoryVectorStore, SearchResult, VectorStore
 from distriquery.video.chunker import chunk_transcript
 from distriquery.video.transcriber import get_transcriber
+from distriquery.video.enrich import enrich_transcript_with_ocr
+from distriquery.video.ocr import get_ocr_extractor
 
 
 @dataclass
@@ -78,9 +80,22 @@ class Pipeline:
             dim=self.settings.embedding_dim,
             model_name=self.settings.sentence_transformer_model,
         )
+
+        # Each backend's model name lives in its own setting
+        # (anthropic_model, ollama_model) — looked up by backend rather
+        # than always passing anthropic_model, which would silently send
+        # Ollama a request for a model literally named "claude-sonnet-4-6"
+        # if LLM_BACKEND=ollama. Same bug class already found and fixed
+        # in get_transcriber() — applying that lesson here too.
+        llm_model_by_backend = {
+            "anthropic": self.settings.anthropic_model,
+            "ollama": self.settings.ollama_model,
+        }
         self.llm_client = llm_client or get_llm_client(
-            self.settings.llm_backend, model=self.settings.anthropic_model
+            self.settings.llm_backend,
+            model=llm_model_by_backend.get(self.settings.llm_backend),
         )
+        
         self.vector_store = vector_store if vector_store is not None else InMemoryVectorStore()
         self.retriever = HybridRetriever(self.embedder, self.vector_store)
         self.reranker = reranker or get_reranker(
@@ -114,16 +129,24 @@ class Pipeline:
         self.vector_store.add(chunks, vectors)
         return len(chunks)
 
-    def ingest_video(self, path: str, transcriber=None) -> int:
-        """Transcribe, temporally chunk, embed, and store a video/audio
-        file. Mirrors ingest_document() exactly — only how chunks are
-        produced differs; embedding and storage are identical, since a
-        video Chunk looks exactly like a text Chunk downstream.
+    def ingest_video(self, path: str, transcriber=None, ocr_extractor=None) -> int:
+        """Transcribe, optionally enrich with on-screen OCR text, temporally
+        chunk, embed, and store a video/audio file. OCR is opt-in
+        (settings.ocr_enabled, default False) — when off, behavior is
+        identical to before this feature existed.
         """
         transcriber = transcriber or get_transcriber(
             self.settings.transcriber_backend, model_size=self.settings.whisper_model_size
         )
         transcript = transcriber.transcribe(path)
+
+        if self.settings.ocr_enabled:
+            ocr_extractor = ocr_extractor or get_ocr_extractor(
+                self.settings.ocr_backend, frame_interval_seconds=self.settings.ocr_frame_interval
+            )
+            ocr_segments = ocr_extractor.extract(path)
+            transcript = enrich_transcript_with_ocr(transcript, ocr_segments)
+
         chunks = chunk_transcript(
             transcript, source=path, max_chunk_duration=self.settings.video_chunk_duration
         )

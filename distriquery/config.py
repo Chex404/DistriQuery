@@ -84,4 +84,13 @@ class Settings:
     # Phase 6/H completion: RAGAS-style generation-quality judging
     judge_backend: str = os.environ.get("JUDGE_BACKEND", "fake")
 
+    
+    # Ollama: free, local LLM runtime (no API key, no per-token cost)
+    ollama_model: str = os.environ.get("OLLAMA_MODEL", "llama3.2:3b")
+
+    # Phase 7 extension: OCR for on-screen text (slides, code) in video
+    ocr_enabled: bool = os.environ.get("OCR_ENABLED", "false").lower() == "true"
+    ocr_backend: str = os.environ.get("OCR_BACKEND", "fake")
+    ocr_frame_interval: float = float(os.environ.get("OCR_FRAME_INTERVAL", "10.0"))
+
 settings = Settings()
