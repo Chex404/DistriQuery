@@ -42,3 +42,13 @@ SAMPLE_TXT_GOLDEN_SET = [
               "example in this set which has exactly one relevant chunk.",
     ),
 ]
+
+VIDEO_GOLDEN_SET = [
+    GoldenExample(
+        query="What is this content for?",
+        relevant_positions={0},
+        notes="Matches the single fake video chunk's actual placeholder text, "
+              "unlike SAMPLE_TXT_GOLDEN_SET which was written for sample.txt "
+              "and has no real relationship to this experiment's video content.",
+    ),
+]

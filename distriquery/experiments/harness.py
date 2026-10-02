@@ -51,6 +51,8 @@ def use_isolated_settings_globally() -> None:
     settings.vector_store_backend = "in-memory"
     settings.reranker_backend = "overlap"
     settings.agent_enabled = False
+    settings.transcriber_backend = "fake"
+    settings.video_chunk_duration = 45.0
 
 
 def sqlite_session():
@@ -73,9 +75,10 @@ def setup_tenant_and_document(db, source: str = SAMPLE_TXT_SOURCE):
     return tenant, document
 
 
-def measure_quality(pipeline: Pipeline, label: str) -> EvaluationSummary:
+def measure_quality(pipeline: Pipeline, label: str, golden_set=None) -> EvaluationSummary:
+    golden_set = golden_set if golden_set is not None else SAMPLE_TXT_GOLDEN_SET
     retrieval_fn = hybrid_strategy(pipeline)
-    summary = evaluate_retrieval(retrieval_fn, SAMPLE_TXT_GOLDEN_SET, k=4, strategy_name=label)
+    summary = evaluate_retrieval(retrieval_fn, golden_set, k=4, strategy_name=label)
     print(
         f"  [{label}] chunks_in_store={len(pipeline.vector_store)}  "
         f"Precision@4={summary.mean_precision_at_k:.3f}  "
