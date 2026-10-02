@@ -105,6 +105,7 @@ def upload_document(
         "tenant_id": tenant.id,
         "document_id": document.id,
         "path": str(dest_path),
+        "version": document.version,
     }
     future = producer.send(settings.kafka_ingestion_topic, event)
     future.get(timeout=10)

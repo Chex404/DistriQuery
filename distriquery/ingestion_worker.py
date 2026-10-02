@@ -38,17 +38,33 @@ def process_event(event: dict, db=None) -> int:
             document = db.query(Document).filter(Document.id == document_id).one_or_none()
             return document.chunk_count if document is not None else 0
 
+        document = db.query(Document).filter(Document.id == document_id).one_or_none()
+
+        # Skip STALE events: if this event's version is behind the
+        # document's CURRENT version, a newer upload has already
+        # superseded it. Ingesting now would silently revert the corpus
+        # to older content - confirmed as a real risk via
+        # experiments/out_of_order_ingestion_spike.py. Uses the EXISTING
+        # version column (bumped at upload time, before ingestion) - no
+        # schema change needed. event.get(...) with a None default keeps
+        # this backward-compatible with any already-enqueued events from
+        # before this field existed.
+        event_version = event.get("version")
+        if event_version is not None and document is not None and event_version < document.version:
+            db.add(ProcessedEvent(event_id=event_id))
+            db.commit()
+            return document.chunk_count
+
         pipeline = get_pipeline_for_tenant(tenant_id)
         if is_video_file(path):
             chunk_count = pipeline.ingest_video(path)
         else:
             chunk_count = pipeline.ingest_document(path)
-            
-        document = db.query(Document).filter(Document.id == document_id).one_or_none()
+
         if document is not None:
             document.status = "ingested"
             document.chunk_count = chunk_count
-
+        
         db.add(ProcessedEvent(event_id=event_id))
         db.commit()
 
