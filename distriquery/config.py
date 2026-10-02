@@ -98,4 +98,9 @@ class Settings:
     # "heuristic" so every existing call site is completely unaffected.
     query_planner_backend: str = os.environ.get("QUERY_PLANNER_BACKEND", "heuristic")
 
+    # Opt-in semantic caching (literature review Section V) - default off,
+    # zero change to existing behavior unless explicitly enabled.
+    semantic_cache_enabled: bool = os.environ.get("SEMANTIC_CACHE_ENABLED", "false").lower() == "true"
+    semantic_cache_threshold: float = float(os.environ.get("SEMANTIC_CACHE_THRESHOLD", "0.95"))
+
 settings = Settings()

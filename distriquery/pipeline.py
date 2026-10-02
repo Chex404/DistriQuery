@@ -15,7 +15,7 @@ is explicitly turned on — same toggle pattern as Phase E's `rerank` flag.
 """
 
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import List
 
 from distriquery.agents.multi_hop import MultiHopRetriever
@@ -34,7 +34,7 @@ from distriquery.video.transcriber import get_transcriber
 from distriquery.video.enrich import enrich_transcript_with_ocr
 from distriquery.video.ocr import get_ocr_extractor
 from distriquery.agents.planner import get_query_planner
-
+from distriquery.semantic_cache import SemanticCache
 
 @dataclass
 class Citation:
@@ -52,6 +52,7 @@ class RetrievalTrace:
     reranked: bool
     chunks_considered: int
     chunks_used: int
+    cache_hit: bool = False
 
 
 @dataclass
@@ -80,6 +81,13 @@ class Pipeline:
             self.settings.embedding_backend,
             dim=self.settings.embedding_dim,
             model_name=self.settings.sentence_transformer_model,
+        )
+
+        self.corpus_version = 0
+        self.semantic_cache = (
+            SemanticCache(self.embedder, similarity_threshold=self.settings.semantic_cache_threshold)
+            if self.settings.semantic_cache_enabled
+            else None
         )
 
         # Each backend's model name lives in its own setting
@@ -124,6 +132,7 @@ class Pipeline:
 
         if not chunks:
             self.vector_store.delete_by_source(document.source)
+
             return 0
 
         # Add-then-cleanup, not delete-then-add: new content becomes
@@ -139,6 +148,7 @@ class Pipeline:
 
         new_chunk_ids = {c.chunk_id for c in chunks}
         self.vector_store.delete_by_source_except(document.source, keep_chunk_ids=new_chunk_ids)
+
 
         return len(chunks)
     
@@ -161,6 +171,7 @@ class Pipeline:
 
         if not chunks:
             self.vector_store.delete_by_source(path)
+
             return 0
 
         vectors = self.embedder.embed([c.text for c in chunks])
@@ -169,9 +180,36 @@ class Pipeline:
         new_chunk_ids = {c.chunk_id for c in chunks}
         self.vector_store.delete_by_source_except(path, keep_chunk_ids=new_chunk_ids)
 
+
         return len(chunks)
-    
+
     def answer(
+        self,
+        question: str,
+        top_k: int = None,
+        rerank: bool = None,
+        use_agent: bool = None,
+        source_filter: str = None,
+    ) -> AnswerPayload:
+        if self.semantic_cache is not None and source_filter is None:
+            cached = self.semantic_cache.get(question, len(self.vector_store))
+            if cached is not None:
+                return replace(
+                    cached,
+                    retrieval=replace(cached.retrieval, cache_hit=True),
+                    metrics={"latency_ms": {"retrieval": 0.0, "rerank": 0.0, "generation": 0.0}},
+                )
+
+        payload = self._answer_uncached(
+            question, top_k=top_k, rerank=rerank, use_agent=use_agent, source_filter=source_filter
+        )
+
+        if self.semantic_cache is not None and source_filter is None:
+            self.semantic_cache.put(question, payload, len(self.vector_store))
+
+        return payload
+    
+    def _answer_uncached(
         self,
         question: str,
         top_k: int = None,
