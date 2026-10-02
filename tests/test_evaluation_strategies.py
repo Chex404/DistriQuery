@@ -8,20 +8,7 @@ from distriquery.evaluation.strategies import (
     reranked_strategy,
 )
 from distriquery.pipeline import Pipeline
-
-
-def _test_settings() -> Settings:
-    return Settings(
-        chunk_size=500,
-        chunk_overlap=50,
-        top_k=4,
-        embedding_backend="hashing",
-        embedding_dim=128,
-        llm_backend="fake",
-        vector_store_backend="in-memory",
-        reranker_backend="overlap",
-        agent_enabled=False,
-    )
+from distriquery.test_support import test_settings as _test_settings
 
 
 def _build_ingested_pipeline() -> Pipeline:

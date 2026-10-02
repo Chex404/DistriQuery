@@ -107,6 +107,26 @@ class InMemoryVectorStore(VectorStore):
             del self._chunks_by_id[chunk_id]
             del self._vectors_by_id[chunk_id]
 
+    def delete_by_source_except(self, source: str, keep_chunk_ids) -> None:
+        """Deletes every chunk for a source EXCEPT the given chunk_ids.
+
+        Used for the add-then-cleanup re-ingestion order: new chunks are
+        added FIRST (upserting any position that still exists), then this
+        removes only the truly stale positions from a previous, longer
+        version. A concurrent query during the whole window always sees
+        at least the old content, then a mix, then the new content —
+        never an empty gap, unlike delete-then-add.
+        """
+        keep_chunk_ids = set(keep_chunk_ids)
+        stale_ids = [
+            cid
+            for cid, chunk in self._chunks_by_id.items()
+            if chunk.source == source and cid not in keep_chunk_ids
+        ]
+        for cid in stale_ids:
+            del self._chunks_by_id[cid]
+            del self._vectors_by_id[cid]
+
 
 class QdrantVectorStore(VectorStore):
     """Real vector persistence via Qdrant — one COLLECTION PER TENANT."""
@@ -195,5 +215,17 @@ class QdrantVectorStore(VectorStore):
             collection_name=self._collection_name,
             points_selector=Filter(
                 must=[FieldCondition(key="source", match=MatchValue(value=source))]
+            ),
+        )
+
+    def delete_by_source_except(self, source: str, keep_chunk_ids) -> None:
+        from qdrant_client.models import FieldCondition, Filter, HasIdCondition, MatchValue
+
+        keep_chunk_ids = list(keep_chunk_ids)
+        self._client.delete(
+            collection_name=self._collection_name,
+            points_selector=Filter(
+                must=[FieldCondition(key="source", match=MatchValue(value=source))],
+                must_not=[HasIdCondition(has_id=keep_chunk_ids)] if keep_chunk_ids else [],
             ),
         )

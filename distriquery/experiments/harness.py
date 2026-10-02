@@ -10,20 +10,11 @@ from distriquery.evaluation.golden_dataset import SAMPLE_TXT_GOLDEN_SET, SAMPLE_
 from distriquery.evaluation.runner import EvaluationSummary, evaluate_retrieval
 from distriquery.evaluation.strategies import hybrid_strategy
 from distriquery.pipeline import Pipeline
+from distriquery.test_support import test_settings
 
 
 def experiment_settings() -> Settings:
-    return Settings(
-        chunk_size=500,
-        chunk_overlap=50,
-        top_k=4,
-        embedding_backend="hashing",
-        embedding_dim=128,
-        llm_backend="fake",
-        vector_store_backend="in-memory",
-        reranker_backend="overlap",
-        agent_enabled=False,
-    )
+    return test_settings(chunk_size=500, chunk_overlap=50, top_k=4)
 
 def use_isolated_settings_globally() -> None:
     """Overrides the GLOBAL settings singleton's backend fields in place.

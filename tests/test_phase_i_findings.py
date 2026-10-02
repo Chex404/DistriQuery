@@ -83,3 +83,83 @@ def test_finding_crash_between_delete_and_add_empties_corpus_but_retry_recovers(
     # (reuse your actual harness fixtures here, matching your existing
     # test_finding_* tests' setup pattern in this file)
     ...
+
+def test_finding_concurrent_query_during_ingestion_sees_old_version_not_empty():
+    """A concurrent query during re-ingestion's add-then-cleanup window
+    sees the OLD version's chunks (still intact), never an empty corpus -
+    the add-then-cleanup reordering fix confirmed directly. Before this
+    fix, the same scenario (delete-then-add) genuinely emptied the corpus
+    to zero chunks during the window - a real race condition, not a
+    hypothetical one, confirmed via real threading.
+    """
+    import threading
+    import time
+
+    from distriquery.experiments.harness import (
+        setup_tenant_and_document,
+        sqlite_session,
+        use_isolated_settings_globally,
+    )
+    from distriquery.ingestion_worker import process_event
+    from distriquery.tenancy import get_pipeline_for_tenant, reset_registry
+
+    class SlowEmbedder:
+        def __init__(self, real_embedder, delay_seconds=0.5):
+            self._real = real_embedder
+            self._delay = delay_seconds
+
+        def embed(self, texts):
+            time.sleep(self._delay)
+            return self._real.embed(texts)
+
+        @property
+        def dim(self):
+            return self._real.dim
+
+    use_isolated_settings_globally()
+    reset_registry()
+    db = sqlite_session()
+    tenant, document = setup_tenant_and_document(db)
+
+    baseline_event = {
+        "event_id": "test-concurrent-query-baseline",
+        "tenant_id": tenant.id,
+        "document_id": document.id,
+        "path": document.source,
+    }
+    process_event(baseline_event, db=db)
+    pipeline = get_pipeline_for_tenant(tenant.id)
+    baseline_count = len(pipeline.vector_store)
+
+    pipeline.embedder = SlowEmbedder(pipeline.embedder, delay_seconds=0.5)
+
+    reingest_event = {
+        "event_id": "test-concurrent-query-reingest",
+        "tenant_id": tenant.id,
+        "document_id": document.id,
+        "path": document.source,
+    }
+
+    results = {}
+
+    def do_reingest():
+        process_event(reingest_event, db=sqlite_session())
+
+    def do_concurrent_query():
+        time.sleep(0.1)
+        hits = pipeline.retriever.retrieve("test query", top_k=4)
+        results["during_ingestion"] = len(hits)
+
+    t1 = threading.Thread(target=do_reingest)
+    t2 = threading.Thread(target=do_concurrent_query)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+    # The key assertion: a concurrent query during re-ingestion must see
+    # AT LEAST the old version's content - never an empty gap.
+    assert results["during_ingestion"] > 0
+    assert results["during_ingestion"] == baseline_count
+
+    reset_registry()

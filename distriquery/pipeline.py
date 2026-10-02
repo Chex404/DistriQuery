@@ -33,6 +33,7 @@ from distriquery.video.chunker import chunk_transcript
 from distriquery.video.transcriber import get_transcriber
 from distriquery.video.enrich import enrich_transcript_with_ocr
 from distriquery.video.ocr import get_ocr_extractor
+from distriquery.agents.planner import get_query_planner
 
 
 @dataclass
@@ -103,11 +104,16 @@ class Pipeline:
             model_name=self.settings.cross_encoder_model,
             min_score=self.settings.reranker_min_score,
         )
-        self.query_planner = query_planner or HeuristicQueryPlanner()
+
+        # Reuses the SAME llm_client already built above for generation —
+        # no second LLM client needed if you're using a real backend.
+        self.query_planner = query_planner or get_query_planner(
+            self.settings.query_planner_backend, llm_client=self.llm_client
+        )
+
         self.multi_hop_retriever = MultiHopRetriever(self.retriever, max_hops=self.settings.max_hops)
 
     def ingest_document(self, path: str) -> int:
-        """Load, chunk, embed, and store a document. Returns the number of chunks created."""
         document = load_document(path)
         chunks = chunk_text(
             document.text,
@@ -116,25 +122,27 @@ class Pipeline:
             chunk_overlap=self.settings.chunk_overlap,
         )
 
-        # Delete-then-insert, not upsert-only: a shrinking re-ingestion
-        # would otherwise leave old positions behind as orphaned stale
-        # chunks — a real bug Phase I's experiments found and confirmed.
-        # Safe to call even on a brand-new source (deletes nothing).
-        self.vector_store.delete_by_source(document.source)
-
         if not chunks:
+            self.vector_store.delete_by_source(document.source)
             return 0
 
+        # Add-then-cleanup, not delete-then-add: new content becomes
+        # available FIRST (upserting any position that still exists),
+        # and only truly stale positions from a shorter new version get
+        # removed afterward. A concurrent query during this whole window
+        # always sees at least the old content — confirmed via real
+        # threading in experiments/concurrent_query_during_ingestion.py,
+        # which found delete-then-add genuinely drops to zero results
+        # mid-ingestion, even with no failure at all.
         vectors = self.embedder.embed([c.text for c in chunks])
         self.vector_store.add(chunks, vectors)
-        return len(chunks)
 
+        new_chunk_ids = {c.chunk_id for c in chunks}
+        self.vector_store.delete_by_source_except(document.source, keep_chunk_ids=new_chunk_ids)
+
+        return len(chunks)
+    
     def ingest_video(self, path: str, transcriber=None, ocr_extractor=None) -> int:
-        """Transcribe, optionally enrich with on-screen OCR text, temporally
-        chunk, embed, and store a video/audio file. OCR is opt-in
-        (settings.ocr_enabled, default False) — when off, behavior is
-        identical to before this feature existed.
-        """
         transcriber = transcriber or get_transcriber(
             self.settings.transcriber_backend, model_size=self.settings.whisper_model_size
         )
@@ -151,13 +159,16 @@ class Pipeline:
             transcript, source=path, max_chunk_duration=self.settings.video_chunk_duration
         )
 
-        self.vector_store.delete_by_source(path)
-
         if not chunks:
+            self.vector_store.delete_by_source(path)
             return 0
 
         vectors = self.embedder.embed([c.text for c in chunks])
         self.vector_store.add(chunks, vectors)
+
+        new_chunk_ids = {c.chunk_id for c in chunks}
+        self.vector_store.delete_by_source_except(path, keep_chunk_ids=new_chunk_ids)
+
         return len(chunks)
     
     def answer(
@@ -178,7 +189,13 @@ class Pipeline:
 
         if decision.strategy == "tool":
             tool = get_tool(decision.tool_name)
-            answer_text = tool.run(question)
+            # Use the planner's extracted/normalized input if it provided
+            # one (LLMQueryPlanner does, for calculator); otherwise fall
+            # back to the raw question (HeuristicQueryPlanner's behavior,
+            # completely unchanged).
+            tool_input = decision.tool_input if decision.tool_input is not None else question
+            answer_text = tool.run(tool_input)
+            
             total_ms = (time.perf_counter() - start) * 1000
             return AnswerPayload(
                 answer=answer_text,

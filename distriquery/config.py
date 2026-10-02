@@ -93,4 +93,9 @@ class Settings:
     ocr_backend: str = os.environ.get("OCR_BACKEND", "fake")
     ocr_frame_interval: float = float(os.environ.get("OCR_FRAME_INTERVAL", "10.0"))
 
+    # Opt-in LLM-based query planning (real reasoning, not regex) — slower
+    # and, with a real LLM backend, costs money/compute. Default stays
+    # "heuristic" so every existing call site is completely unaffected.
+    query_planner_backend: str = os.environ.get("QUERY_PLANNER_BACKEND", "heuristic")
+
 settings = Settings()

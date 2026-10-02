@@ -37,6 +37,7 @@ def _use_fast_test_backends(monkeypatch):
     monkeypatch.setattr(settings, "agent_enabled", False)
     monkeypatch.setattr(settings, "transcriber_backend", "fake")
     monkeypatch.setattr(settings, "video_chunk_duration", 45.0)
+    monkeypatch.setattr(settings, "query_planner_backend", "heuristic")
 
 @pytest.fixture
 def db_session_factory(tmp_path):

@@ -2,19 +2,7 @@ from distriquery.config import Settings
 from distriquery.pipeline import Pipeline
 from distriquery.vectorstore import InMemoryVectorStore
 
-def _test_settings(tmp_chunk_size: int = 300) -> Settings:
-    return Settings(
-        chunk_size=tmp_chunk_size,
-        chunk_overlap=30,
-        top_k=3,
-        embedding_backend="hashing",
-        embedding_dim=128,
-        llm_backend="fake",
-        vector_store_backend="in-memory",
-        reranker_backend="overlap",
-        agent_enabled=False,
-    )
-
+from distriquery.test_support import test_settings as _test_settings
 
 def test_ingest_document_returns_chunk_count(tmp_path):
     file_path = tmp_path / "doc.txt"
