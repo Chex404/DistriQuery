@@ -110,4 +110,7 @@ class Settings:
     clip_model: str = os.environ.get("CLIP_MODEL", "clip-ViT-B-32")
     clip_frame_interval: float = float(os.environ.get("CLIP_FRAME_INTERVAL", "10.0"))
 
+    
+    clip_min_score: float = float(os.environ["CLIP_MIN_SCORE"]) if "CLIP_MIN_SCORE" in os.environ else None
+
 settings = Settings()

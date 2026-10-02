@@ -17,6 +17,7 @@ is explicitly turned on — same toggle pattern as Phase E's `rerank` flag.
 import time
 from dataclasses import asdict, dataclass, field, replace
 from typing import List
+import hashlib
 
 from distriquery.agents.multi_hop import MultiHopRetriever
 from distriquery.agents.planner import HeuristicQueryPlanner, PlanDecision
@@ -36,6 +37,7 @@ from distriquery.video.ocr import get_ocr_extractor
 from distriquery.agents.planner import get_query_planner
 from distriquery.semantic_cache import SemanticCache
 from distriquery.visual_index import build_visual_index_from_video, get_clip_encoder
+
 
 @dataclass
 class Citation:
@@ -192,22 +194,30 @@ class Pipeline:
         rerank: bool = None,
         use_agent: bool = None,
         source_filter: str = None,
+        include_visual: bool = False,
+        visual_top_k: int = 1,
+        visual_min_score: float = None,
     ) -> AnswerPayload:
         if self.semantic_cache is not None and source_filter is None:
             cached = self.semantic_cache.get(question, len(self.vector_store))
             if cached is not None:
-                return replace(
+                payload = replace(
                     cached,
                     retrieval=replace(cached.retrieval, cache_hit=True),
                     metrics={"latency_ms": {"retrieval": 0.0, "rerank": 0.0, "generation": 0.0}},
                 )
+            else:
+                payload = self._answer_uncached(
+                    question, top_k=top_k, rerank=rerank, use_agent=use_agent, source_filter=source_filter
+                )
+                self.semantic_cache.put(question, payload, len(self.vector_store))
+        else:
+            payload = self._answer_uncached(
+                question, top_k=top_k, rerank=rerank, use_agent=use_agent, source_filter=source_filter
+            )
 
-        payload = self._answer_uncached(
-            question, top_k=top_k, rerank=rerank, use_agent=use_agent, source_filter=source_filter
-        )
-
-        if self.semantic_cache is not None and source_filter is None:
-            self.semantic_cache.put(question, payload, len(self.vector_store))
+        if include_visual:
+            payload = self._append_visual_citations(payload, question, source_filter, visual_top_k, visual_min_score)
 
         return payload
     
@@ -305,19 +315,19 @@ class Pipeline:
             },
         )
 
-    def build_visual_index(self, video_path: str, output_dir: str) -> int:
-        """Extracts and CLIP-encodes frames from a video, enabling
-        search_visual() for it. Separate from ingest_video() — this adds
-        a new, complementary search capability rather than feeding into
-        the existing text-chunk retrieval flow.
-        """
+    def build_visual_index(self, video_path: str, output_dir: str, min_score: float = None) -> int:
         encoder = get_clip_encoder(self.settings.clip_backend, model_name=self.settings.clip_model)
+        effective_min_score = min_score if min_score is not None else self.settings.clip_min_score
         index = build_visual_index_from_video(
-            video_path, encoder, output_dir, frame_interval_seconds=self.settings.clip_frame_interval
+            video_path,
+            encoder,
+            output_dir,
+            frame_interval_seconds=self.settings.clip_frame_interval,
         )
+        index._min_score = effective_min_score  # applied after extraction, so frames don't need re-encoding
         self.visual_indexes[video_path] = index
         return len(index)
-
+    
     def search_visual(self, video_path: str, text_query: str, top_k: int = 3, min_score: float = None):
         """Searches a PREVIOUSLY built visual index (via build_visual_index())
         for a specific video. Returns (VisualFrame, score) pairs, not an
@@ -330,3 +340,59 @@ class Pipeline:
         if index is None:
             return []
         return index.search(text_query, top_k=top_k, min_score=min_score)
+
+    def _find_visual_index_for_source(self, source_filter: str):
+        """Same case-insensitive substring-matching convention as
+        HybridRetriever's source_filter, for consistency."""
+
+        needle = source_filter.lower()
+        for video_path, index in self.visual_indexes.items():
+            if needle in video_path.lower():
+                return video_path, index
+        return None, None
+
+    def _append_visual_citations(
+        self, payload: AnswerPayload, question: str, source_filter, visual_top_k: int, visual_min_score
+    ) -> AnswerPayload:
+        """Runs CLIP visual search using the SAME question text, appending
+        any matches as additional citations — true multi-modal RAG, not a
+        separate, disconnected tool. Intentionally kept OUTSIDE the
+        semantic cache's scope: this runs fresh on every call regardless
+        of whether the text answer was a cache hit, since visual search
+        is cheap (no LLM call) and a cached entry's visual relevance
+        could differ from what a DIFFERENT call's include_visual/
+        visual_top_k arguments actually want.
+        """
+        matches = []
+        if source_filter is not None:
+            video_path, index = self._find_visual_index_for_source(source_filter)
+            if index is not None:
+                matches = [
+                    (video_path, f, s)
+                    for f, s in index.search(question, top_k=visual_top_k, min_score=visual_min_score)
+                ]
+        else:
+            all_matches = []
+            for video_path, index in self.visual_indexes.items():
+                for f, s in index.search(question, top_k=visual_top_k, min_score=visual_min_score):
+                    all_matches.append((video_path, f, s))
+            all_matches.sort(key=lambda triple: -triple[2])
+            matches = all_matches[:visual_top_k]
+
+        if not matches:
+            return payload
+
+        new_citations = list(payload.citations)
+        for video_path, frame, score in matches:
+            chunk_id = "visual-" + hashlib.sha256(f"{video_path}:{frame.timestamp}".encode()).hexdigest()[:16]
+            new_citations.append(
+                Citation(
+                    chunk_id=chunk_id,
+                    source=video_path,
+                    position=-1,
+                    snippet=f"[Visual match at {frame.timestamp:.1f}s, similarity={score:.3f}]",
+                    start_time=frame.timestamp,
+                    end_time=frame.timestamp,
+                )
+            )
+        return replace(payload, citations=new_citations)

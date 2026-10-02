@@ -58,6 +58,8 @@ class QueryRequest(BaseModel):
     rerank: Optional[bool] = None
     use_agent: Optional[bool] = None
     source: Optional[str] = None
+    include_visual: Optional[bool] = False
+    visual_top_k: Optional[int] = 1
 
 @app.get("/health")
 def health():
@@ -152,6 +154,32 @@ def query(
         raise HTTPException(status_code=400, detail="'question' must not be empty")
 
     payload = pipeline.answer(
-        request.question, top_k=request.top_k, rerank=request.rerank, use_agent=request.use_agent, source_filter=request.source
+        request.question,
+        top_k=request.top_k,
+        rerank=request.rerank,
+        use_agent=request.use_agent,
+        source_filter=request.source,
+        include_visual=request.include_visual,
+        visual_top_k=request.visual_top_k,
     )
     return payload.to_dict()
+
+@app.post("/documents/{document_id}/visual-index")
+def build_visual_index(
+    document_id: int,
+    db: Session = Depends(get_db),
+    tenant: Tenant = Depends(get_current_tenant),
+    pipeline: Pipeline = Depends(get_tenant_pipeline),
+):
+    document = (
+        db.query(Document)
+        .filter(Document.id == document_id, Document.tenant_id == tenant.id)
+        .one_or_none()
+    )
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    output_dir = str(Path(document.source).parent / "frames" / Path(document.source).stem)
+    frame_count = pipeline.build_visual_index(document.source, output_dir=output_dir)
+
+    return {"document_id": document.id, "frames_indexed": frame_count}
