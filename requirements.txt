@@ -19,3 +19,4 @@ qdrant-client
 # Optional — uncomment to use real backends instead of the test/demo stand-ins
 # sentence-transformers
 # anthropic
+pytesseract

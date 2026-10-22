@@ -163,3 +163,4 @@ def test_finding_concurrent_query_during_ingestion_sees_old_version_not_empty():
     assert results["during_ingestion"] == baseline_count
 
     reset_registry()
+

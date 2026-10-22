@@ -37,6 +37,7 @@ from distriquery.video.ocr import get_ocr_extractor
 from distriquery.agents.planner import get_query_planner
 from distriquery.semantic_cache import SemanticCache
 from distriquery.visual_index import build_visual_index_from_video, get_clip_encoder
+from distriquery.agents.query_rewriter import get_query_rewriter
 
 
 @dataclass
@@ -56,6 +57,7 @@ class RetrievalTrace:
     chunks_considered: int
     chunks_used: int
     cache_hit: bool = False
+    rewritten_query: str = None
 
 
 @dataclass
@@ -125,6 +127,12 @@ class Pipeline:
         self.multi_hop_retriever = MultiHopRetriever(self.retriever, max_hops=self.settings.max_hops)
         self.visual_indexes = {}  # video_path -> VisualFrameIndex, built on demand
 
+        self.query_rewriter = (
+            get_query_rewriter(self.settings.query_rewriter_backend, llm_client=self.llm_client)
+            if self.settings.query_rewriting_enabled
+            else None
+        )
+
     def ingest_document(self, path: str) -> int:
         document = load_document(path)
         chunks = chunk_text(
@@ -184,6 +192,12 @@ class Pipeline:
         new_chunk_ids = {c.chunk_id for c in chunks}
         self.vector_store.delete_by_source_except(path, keep_chunk_ids=new_chunk_ids)
 
+        # Invalidate any existing visual index for this path - it was
+        # built from the OLD video's frames and has no way to know the
+        # text content (and underlying video file) just changed. Fail
+        # safe (no visual citations until build_visual_index() is
+        # explicitly called again) rather than fail stale.
+        self.visual_indexes.pop(path, None)
 
         return len(chunks)
 
@@ -229,13 +243,39 @@ class Pipeline:
         use_agent: bool = None,
         source_filter: str = None,
     ) -> AnswerPayload:
-        top_k = top_k or self.settings.top_k
+        top_k = top_k if top_k is not None else self.settings.top_k
         rerank = self.settings.reranking_enabled if rerank is None else rerank
         use_agent = self.settings.agent_enabled if use_agent is None else use_agent
 
         start = time.perf_counter()
 
         decision = self.query_planner.plan(question) if use_agent else PlanDecision(strategy="direct")
+
+        if decision.strategy == "tool":
+            tool = get_tool(decision.tool_name)
+            tool_input = decision.tool_input if decision.tool_input is not None else question
+            answer_text = tool.run(tool_input)
+
+            total_ms = (time.perf_counter() - start) * 1000
+            return AnswerPayload(
+                answer=answer_text,
+                citations=[],
+                retrieval=RetrievalTrace(
+                    strategy="tool", reranked=False, chunks_considered=0, chunks_used=0
+                ),
+                metrics={"latency_ms": {"retrieval": 0.0, "rerank": 0.0, "generation": round(total_ms, 2)}},
+            )
+
+        # Rewriting only affects RETRIEVAL - generation below still uses
+        # the original `question`, so the LLM answers what the user
+        # actually asked, not a paraphrased version of it. Computed AFTER
+        # the tool branch returns, since tool execution never uses this -
+        # no point making a real, slow LLM call for a question that's
+        # about to be answered by the calculator anyway.
+        
+        retrieval_query = question
+        if self.query_rewriter is not None:
+            retrieval_query = self.query_rewriter.rewrite(question)
 
         if decision.strategy == "tool":
             tool = get_tool(decision.tool_name)
@@ -258,18 +298,18 @@ class Pipeline:
 
         if decision.strategy == "multi_hop":
             shortlist_k = max(top_k * self.settings.rerank_shortlist_multiplier, 20) if rerank else top_k
-            shortlist = self.multi_hop_retriever.retrieve(question, top_k=shortlist_k, source_filter=source_filter)
+            shortlist = self.multi_hop_retriever.retrieve(retrieval_query, top_k=shortlist_k, source_filter=source_filter)
             strategy_label = "multi_hop"
         else:
             shortlist_k = max(top_k * self.settings.rerank_shortlist_multiplier, 20) if rerank else top_k
-            shortlist = self.retriever.retrieve(question, top_k=shortlist_k, source_filter=source_filter)
+            shortlist = self.retriever.retrieve(retrieval_query, top_k=shortlist_k, source_filter=source_filter)
             strategy_label = "hybrid"
 
         retrieval_ms = (time.perf_counter() - start) * 1000
 
         if rerank:
             rerank_start = time.perf_counter()
-            results: List[SearchResult] = self.reranker.rerank(question, shortlist, top_k=top_k, apply_floor=(source_filter is None))
+            results: List[SearchResult] = self.reranker.rerank(retrieval_query, shortlist, top_k=top_k, apply_floor=(source_filter is None))
             rerank_ms = (time.perf_counter() - rerank_start) * 1000
         else:
             results = shortlist[:top_k]
@@ -305,6 +345,7 @@ class Pipeline:
                 reranked=rerank,
                 chunks_considered=len(self.vector_store),
                 chunks_used=len(results),
+                rewritten_query=retrieval_query if retrieval_query != question else None,
             ),
             metrics={
                 "latency_ms": {

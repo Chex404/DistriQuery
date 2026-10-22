@@ -133,3 +133,97 @@ def test_agent_enabled_routes_plain_question_to_hybrid_unchanged(tmp_path):
 
     assert payload.retrieval.strategy == "hybrid"
     assert len(payload.citations) > 0
+
+def test_reingesting_a_video_invalidates_its_stale_visual_index(tmp_path):
+    """Regression test for a real gap found via a formal experiment
+    (experiments/stale_visual_index_after_reupload.py): ingest_video()
+    was written before the visual-index feature existed and had zero
+    knowledge of it. Re-uploading a video's text content left any
+    existing visual index completely untouched, silently serving frames
+    from the OLD, superseded video. Fixed by having ingest_video()
+    invalidate (remove) any existing visual index for that same path -
+    failing safe (no visual citations until explicitly rebuilt) rather
+    than failing stale (wrong visual citations).
+    """
+    from distriquery.video.transcriber import FakeTranscriber
+    from distriquery.visual_index import FakeClipEncoder, VisualFrameIndex
+
+    pipeline = Pipeline(settings=_test_settings())
+
+    # Simulate a prior build_visual_index() call for this video.
+    fake_video_path = "fake_video.mp4"
+    stale_index = VisualFrameIndex(FakeClipEncoder())
+    stale_index.add_frame(10.0, "frame_from_old_video.png")
+    pipeline.visual_indexes[fake_video_path] = stale_index
+
+    assert fake_video_path in pipeline.visual_indexes  # sanity check before the real call
+
+    # Re-ingest TEXT content at the same path - simulating a real re-upload.
+    pipeline.ingest_video(fake_video_path, transcriber=FakeTranscriber(script="New content entirely."))
+
+    assert fake_video_path not in pipeline.visual_indexes
+
+class _CapturingLLMClient:
+    """Not a FakeLLMClient subclass, so Pipeline uses the real
+    build_prompt -> generate path and the test can see the prompt."""
+    def __init__(self):
+        self.prompts = []
+
+    def generate(self, prompt):
+        self.prompts.append(prompt)
+        return "stub answer"
+
+
+def test_rewritten_query_drives_retrieval_but_original_question_reaches_generation(tmp_path):
+    kafka_doc = tmp_path / "kafka.txt"
+    kafka_doc.write_text("Kafka partitions events across brokers.")
+    pasta_doc = tmp_path / "pasta.txt"
+    pasta_doc.write_text("Completely unrelated sentence about cooking pasta.")
+
+    class _FixedRewriter:
+        def rewrite(self, question):
+            return "kafka partitions brokers"
+
+    llm = _CapturingLLMClient()
+    pipeline = Pipeline(settings=_test_settings(), llm_client=llm)
+    pipeline.ingest_document(str(kafka_doc))
+    pipeline.ingest_document(str(pasta_doc))
+    pipeline.query_rewriter = _FixedRewriter()
+
+    payload = pipeline.answer("tell me about the thing", top_k=1, rerank=False)
+
+    assert payload.retrieval.rewritten_query == "kafka partitions brokers"
+    assert "kafka.txt" in payload.citations[0].source
+    assert "tell me about the thing" in llm.prompts[0]
+    assert "kafka partitions brokers" not in llm.prompts[0].lower()
+
+
+def test_rewriter_refusal_falls_back_and_reports_no_rewrite(tmp_path):
+    from distriquery.agents.query_rewriter import LLMQueryRewriter
+
+    class _Refuser:
+        def generate(self, prompt):
+            return "I'm sorry but I can't help with that."
+
+    doc = tmp_path / "doc.txt"
+    doc.write_text("Kafka partitions events across brokers.")
+    pipeline = Pipeline(settings=_test_settings())
+    pipeline.ingest_document(str(doc))
+    pipeline.query_rewriter = LLMQueryRewriter(_Refuser())
+
+    payload = pipeline.answer("What does Kafka do?")
+
+    assert payload.retrieval.rewritten_query is None
+
+
+def test_rewriter_is_not_called_for_tool_routed_questions():
+    class _ExplodingRewriter:
+        def rewrite(self, question):
+            raise AssertionError("rewriter should not run for tool-routed questions")
+
+    pipeline = Pipeline(settings=_test_settings())
+    pipeline.query_rewriter = _ExplodingRewriter()
+
+    payload = pipeline.answer("What is 12 + 7?", use_agent=True)
+
+    assert payload.retrieval.strategy == "tool"

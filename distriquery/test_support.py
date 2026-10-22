@@ -44,6 +44,11 @@ def test_settings(**overrides) -> Settings:
         judge_backend="fake",
         ocr_enabled=False,
         ocr_backend="fake",
+        query_rewriting_enabled=False,
+        query_rewriter_backend="fake",
+        semantic_cache_enabled=False,
+        clip_backend="fake",
+        clip_min_score=None,
     )
     defaults.update(overrides)
     return Settings(**defaults)

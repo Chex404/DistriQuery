@@ -113,4 +113,10 @@ class Settings:
     
     clip_min_score: float = float(os.environ["CLIP_MIN_SCORE"]) if "CLIP_MIN_SCORE" in os.environ else None
 
+    # Opt-in query rewriting - improves WHAT gets searched for, not HOW
+    # the question gets answered (that's query_planner_backend). Default
+    # stays "fake" (passthrough, zero behavior change) unless enabled.
+    query_rewriting_enabled: bool = os.environ.get("QUERY_REWRITING_ENABLED", "false").lower() == "true"
+    query_rewriter_backend: str = os.environ.get("QUERY_REWRITER_BACKEND", "fake")
+
 settings = Settings()
