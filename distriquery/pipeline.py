@@ -213,7 +213,8 @@ class Pipeline:
         visual_min_score: float = None,
     ) -> AnswerPayload:
         if self.semantic_cache is not None and source_filter is None:
-            cached = self.semantic_cache.get(question, len(self.vector_store))
+            cache_options = (top_k, rerank, use_agent)
+            cached = self.semantic_cache.get(question, len(self.vector_store), cache_options)
             if cached is not None:
                 payload = replace(
                     cached,
@@ -224,7 +225,7 @@ class Pipeline:
                 payload = self._answer_uncached(
                     question, top_k=top_k, rerank=rerank, use_agent=use_agent, source_filter=source_filter
                 )
-                self.semantic_cache.put(question, payload, len(self.vector_store))
+                self.semantic_cache.put(question, payload, len(self.vector_store), cache_options)
         else:
             payload = self._answer_uncached(
                 question, top_k=top_k, rerank=rerank, use_agent=use_agent, source_filter=source_filter

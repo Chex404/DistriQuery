@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from distriquery.api.auth import get_current_tenant
@@ -54,7 +54,7 @@ def _upload_dir() -> Path:
 
 class QueryRequest(BaseModel):
     question: str
-    top_k: Optional[int] = None
+    top_k: Optional[int] = Field(default=None, ge=1)
     rerank: Optional[bool] = None
     use_agent: Optional[bool] = None
     source: Optional[str] = None

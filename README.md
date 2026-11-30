@@ -4,7 +4,7 @@ A distributed, multi-tenant **retrieval-augmented generation (RAG)** platform wi
 
 Tenants upload documents or videos, then ask questions and get answers with citations. For video, citations carry timestamps, and a query can also return a CLIP visual match.
 
-> **Status: working research prototype.** Evaluation corpora are small, a few defects are still open (see [Known issues](#known-issues)), and the semantic cache has a bug with a fix pending. Treat the numbers in this README as demonstrations, not benchmarks.
+> **Status: working research prototype.** Evaluation corpora are small, a few defects are still open (see [Known issues](#known-issues)). Treat the numbers in this README as demonstrations, not benchmarks.
 
 ---
 
@@ -260,7 +260,7 @@ All endpoints except `/health` require the header `x-api-key: <tenant key>`.
 | Field | Notes |
 |---|---|
 | `question` | Required |
-| `top_k` | Optional. **Delete this line from Swagger's pre-filled body.** An explicit `0` is honoured and returns no chunks |
+| `top_k` | Optional, must be `>= 1` (a value of `0` returns HTTP 422). Delete it from Swagger's pre-filled body to use the server default |
 | `rerank`, `use_agent` | Optional overrides of the server defaults |
 | `source` | Optional case-insensitive substring of the stored source path. Scopes retrieval to matching documents and bypasses the reranker's relevance floor |
 | `include_visual` | Append CLIP visual matches as citations (requires a built visual index) |
@@ -366,7 +366,7 @@ Most experiments run in-process with an in-memory vector store and SQLite, as si
 ```powershell
 python -m pytest tests/ -v
 ```
-267 tests passed at the last full run. Fast backends (hashing embedder, fake LLM, in-memory store, SQLite) are forced for every test.
+271 tests passed at the last full run. Fast backends (hashing embedder, fake LLM, in-memory store, SQLite) are forced for every test.
 
 **When you add a new `Settings` field, add a safe default in two places**, or your real `.env` will leak into tests:
 1. `distriquery/test_support.py` → `test_settings()` (tests that build their own `Pipeline`)
@@ -378,17 +378,15 @@ python -m pytest tests/ -v
 
 Open defects and limitations, most important first:
 
-1. **Semantic cache stale-entry shadowing.** After a corpus change, a stale entry for a question can keep winning the lookup scan, so that question stops hitting the cache. The cache also grows without a size limit and is lost on restart. A fix (skip and drop stale entries, cap the size) was verified in a scratch copy but is not yet applied here.
-2. **Cache key is incomplete.** It ignores `use_agent`, `rerank` and `top_k`, so an answer computed under one set of options can be served to a request that asked for different ones. Cached requests with a `source` filter are skipped entirely.
-3. **Visual index is not invalidated across processes.** Removing it inside `ingest_video` runs in the worker, but the index lives in the API process. After a re-upload, re-run `POST /documents/{id}/visual-index`, and restart the API if in doubt. It is also lost on API restart.
-4. **Chunk-count fingerprint.** It catches added or removed content but not an edit that keeps the same number of chunks. A content hash would be stronger.
-5. **Version gate limits.** It has a check-then-act race, so concurrent workers are untested. If a newer event is dead-lettered, the corpus stays at the older state. The out-of-order scenario requires event content bound to its version, which in-place file overwrite (the current upload behaviour) does not give you.
-6. **`top_k: 0` is honoured**, and Swagger pre-fills it. A request with it returns no chunks. Delete the field or set a positive value.
-7. **Query rewriting is experimental.** With a 3B local model it sometimes refuses or invents details. The refusal fallback handles refusals, not drift. A benefit to retrieval was not demonstrated, so it is off by default.
-8. **BM25 is rebuilt on every query**, which is linear in corpus size.
-9. **OCR is noisy on small or stylised text**, and CLIP score thresholds do not transfer across query phrasings.
-10. **Local 3B generation is slow and often hedges.** Generation takes about 3 to 23 s on CPU in uncontrolled runs.
-11. **Small evaluation corpora.** No statistical claims are made.
+1. **Cache scope.** Requests with a `source` filter bypass the semantic cache entirely, and the cache is in-memory, so it is lost on restart. Entries are keyed by `(top_k, rerank, use_agent)` and capped at 256.
+2. **Visual index is not invalidated across processes.** Removing it inside `ingest_video` runs in the worker, but the index lives in the API process. After a re-upload, re-run `POST /documents/{id}/visual-index`, and restart the API if in doubt. It is also lost on API restart.
+3. **Chunk-count fingerprint.** It catches added or removed content but not an edit that keeps the same number of chunks. A content hash would be stronger.
+4. **Version gate limits.** It has a check-then-act race, so concurrent workers are untested. If a newer event is dead-lettered, the corpus stays at the older state. The out-of-order scenario requires event content bound to its version, which in-place file overwrite (the current upload behaviour) does not give you.
+5. **Query rewriting is experimental.** With a 3B local model it sometimes refuses or invents details. The refusal fallback handles refusals, not drift. A benefit to retrieval was not demonstrated, so it is off by default.
+6. **BM25 is rebuilt on every query**, which is linear in corpus size.
+7. **OCR is noisy on small or stylised text**, and CLIP score thresholds do not transfer across query phrasings.
+8. **Local 3B generation is slow and often hedges.** Generation takes about 3 to 23 s on CPU in uncontrolled runs.
+9. **Small evaluation corpora.** No statistical claims are made.
 
 ---
 
@@ -411,7 +409,7 @@ distriquery/
   config.py  test_support.py
 scripts/               ingestion_worker.py, inspect_dlq.py, run_evaluation.py,
                        run_generation_evaluation.py, ask.py
-tests/                 267 tests
+tests/                 271 tests
 docker/                Docker Compose (MySQL, Kafka, Qdrant)
 sample_data/           synthetic four-chunk test document
 paper/                 IEEE conference paper draft (main.tex, references.bib)
@@ -421,9 +419,7 @@ paper/                 IEEE conference paper draft (main.tex, references.bib)
 
 ## Roadmap
 
-- Apply the semantic-cache fix and add the request options to the cache key.
 - Make visual-index invalidation work across processes with a shared content fingerprint.
-- Reject `top_k < 1` at the API.
 - Run the fault suite against live Kafka and Qdrant with process-kill injection and several workers, over randomised timings.
 - Evaluate retrieval on a public benchmark subset with confidence intervals.
 - Calibrate the LLM judge against human labels.

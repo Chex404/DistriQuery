@@ -122,3 +122,35 @@ def test_semantic_cache_uses_corpus_size_not_an_in_memory_counter(tmp_path):
     # itself never called ingest_document() again.
     third_answer = pipeline_a.answer("What is Kafka?")
     assert third_answer.retrieval.cache_hit is False
+
+def test_stale_entry_does_not_shadow_fresh_entry():
+    """Regression: an old-corpus entry must not win the lookup and hide a valid one."""
+    cache = _cache()
+    cache.put("what is the weather forecast", "old", current_corpus_version=1)
+    cache.put("what is the weather forecast", "new", current_corpus_version=2)
+
+    assert cache.get("what is the weather forecast", current_corpus_version=2) == "new"
+
+
+def test_put_drops_entries_from_other_corpus_versions():
+    cache = _cache()
+    cache.put("question one", "a", current_corpus_version=1)
+    cache.put("question two", "b", current_corpus_version=2)
+
+    assert len(cache) == 1
+
+
+def test_cache_is_bounded():
+    cache = SemanticCache(HashingEmbedder(dim=128), similarity_threshold=0.99, max_entries=3)
+    for i in range(10):
+        cache.put(f"distinct question number {i}", i, current_corpus_version=1)
+
+    assert len(cache) == 3
+
+
+def test_different_options_do_not_share_an_entry():
+    cache = _cache()
+    cache.put("what is the weather forecast", "agent answer", 1, options=(None, None, True))
+
+    assert cache.get("what is the weather forecast", 1, options=(None, None, False)) is None
+    assert cache.get("what is the weather forecast", 1, options=(None, None, True)) == "agent answer"

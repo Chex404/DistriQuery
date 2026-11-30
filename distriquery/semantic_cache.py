@@ -33,15 +33,22 @@ class CacheEntry:
     question_vector: np.ndarray
     answer_payload: Any
     corpus_version: int
+    options: Any = None
 
 
 class SemanticCache:
-    def __init__(self, embedder: Embedder, similarity_threshold: float = 0.95):
+    def __init__(
+        self,
+        embedder: Embedder,
+        similarity_threshold: float = 0.95,
+        max_entries: int = 256,
+    ):
         self._embedder = embedder
         self._threshold = similarity_threshold
+        self._max_entries = max_entries
         self._entries: List[CacheEntry] = []
 
-    def get(self, question: str, current_corpus_version: int) -> Optional[Any]:
+    def get(self, question: str, current_corpus_version: int, options: Any = None) -> Optional[Any]:
         if not self._entries:
             return None
 
@@ -49,24 +56,38 @@ class SemanticCache:
 
         best_score, best_entry = -1.0, None
         for entry in self._entries:
-            # Vectors are L2-normalized (established project convention —
-            # same as HashingEmbedder/SentenceTransformerEmbedder), so a
-            # plain dot product IS cosine similarity.
+            # Stale entries (older corpus state) and entries computed under
+            # different request options can never be served, so they must not
+            # be allowed to shadow a valid entry either.
+            if entry.corpus_version != current_corpus_version:
+                continue
+            if entry.options != options:
+                continue
+            # Vectors are L2-normalized (project convention), so a plain
+            # dot product IS cosine similarity.
             score = float(np.dot(query_vector, entry.question_vector))
             if score > best_score:
                 best_score, best_entry = score, entry
 
-        if best_score < self._threshold:
-            return None  # no sufficiently similar cached question
-
-        if best_entry.corpus_version != current_corpus_version:
-            return None  # STALE — the corpus has changed since this was cached
+        if best_entry is None or best_score < self._threshold:
+            return None
 
         return best_entry.answer_payload
 
-    def put(self, question: str, answer_payload: Any, current_corpus_version: int) -> None:
+    def put(
+        self,
+        question: str,
+        answer_payload: Any,
+        current_corpus_version: int,
+        options: Any = None,
+    ) -> None:
         query_vector = self._embedder.embed([question])[0]
-        self._entries.append(CacheEntry(query_vector, answer_payload, current_corpus_version))
+        # Drop entries from other corpus states: they can never be served again.
+        self._entries = [e for e in self._entries if e.corpus_version == current_corpus_version]
+        self._entries.append(CacheEntry(query_vector, answer_payload, current_corpus_version, options))
+        # Bound memory: evict oldest first.
+        if len(self._entries) > self._max_entries:
+            self._entries = self._entries[-self._max_entries:]
 
     def __len__(self) -> int:
         return len(self._entries)
