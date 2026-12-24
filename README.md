@@ -57,7 +57,7 @@ Tenants upload documents or videos, then ask questions and get answers with cita
 
 **Semantic cache (opt-in)**
 - Caches generated answers by question-embedding similarity (default threshold 0.95).
-- Invalidated using a fingerprint read from the shared vector store, so it works across the API and worker processes.
+- Invalidated using a fingerprint built from shared state (document versions from MySQL plus the chunk count from Qdrant), so it works across the API and worker processes.
 
 **Video-RAG (three modalities, one query)**
 - **Speech:** Whisper transcription → timestamped segments → temporal chunking.
@@ -176,10 +176,10 @@ RERANKER_BACKEND=cross-encoder
 LLM_BACKEND=ollama
 ```
 
-### 5. Create a tenant
-Create the database schema from the SQLAlchemy models in `distriquery/db/models.py`, then add a tenant and note its API key:
+### 5. Create the tables and a tenant
 ```powershell
-python -c "import secrets; from distriquery.db.session import SessionLocal; from distriquery.db.models import Tenant; db=SessionLocal(); k=secrets.token_hex(16); db.add(Tenant(name='acme', api_key=k)); db.commit(); print('API key:', k)"
+python scripts/init_db.py                      # create the MySQL tables (run once)
+python scripts/create_tenant.py "Acme Corp"    # prints the tenant's API key
 ```
 
 ### 6. Run (two terminals, both from the project root)
@@ -282,7 +282,7 @@ Response:
 }
 ```
 - `retrieval.rewritten_query` is `null` unless rewriting changed the question.
-- On a cache hit, `cache_hit` is `true` and the reported latencies are set to zero by the implementation. They are not measured wall-clock times.
+- On a cache hit, `cache_hit` is `true`, `latency_ms.retrieval` is the measured cache-lookup time (embedding + scan), and `rerank` and `generation` are zero because those stages were skipped.
 - The `retrieval` latency bucket also includes planner and rewriter LLM calls.
 
 ---
@@ -309,9 +309,9 @@ Notes from testing on a 34-second news clip:
 | Duplicate delivery | `processed_event` ledger by event ID, plus deterministic `uuid5(source, position)` chunk IDs |
 | Shrinking re-ingestion | Stale positions are deleted after the new chunks are written (`delete_by_source_except`) |
 | Reads during re-ingestion | Add-then-cleanup ordering: a reader sees the old version, then a mix, then the new version, never an empty set |
-| Worker failure | 3 attempts with exponential backoff, then `failed` status and a dead-letter event with the error |
+| Worker failure | 3 attempts with exponential backoff, then `failed` status and a dead-letter event with the error. Permanent errors (missing file, permission denied) skip the remaining retries |
 | Out-of-order events | Event carries the document `version`; events older than the document's current version are skipped (needs a single worker, and assumes event content is bound to its version) |
-| Cache staleness | Fingerprint is the chunk count read from the shared vector store, not a process-local counter |
+| Cache staleness | Fingerprint is built from shared state (document versions from MySQL plus the chunk count from Qdrant), not a process-local counter |
 | Tenant isolation | One pipeline and one Qdrant collection per tenant |
 
 **Cross-process rule.** The API and the worker have separate memory. Never use an in-memory counter to coordinate them; read shared state (Qdrant, MySQL) instead. Two bugs came from breaking this rule.
@@ -355,7 +355,7 @@ Run any of them with `python -m distriquery.experiments.<name>`.
 | `concurrent_query_during_ingestion` | Non-empty reads | Defect found (0 visible chunks), fixed (add-then-cleanup) |
 | `out_of_order_ingestion_spike` | Order insensitivity | Defect if content is bound to the event, fixed with the version gate. See the caveat in [Known issues](#known-issues) |
 | `cross_process_cache_staleness` | Derived-state coherence | Defect found (process-local counter), fixed (shared fingerprint) |
-| `stale_visual_index_after_reupload` | Derived-state coherence | Defect confirmed in-process; the fix is process-local, so it is **open** across processes |
+| `stale_visual_index_after_reupload` | Derived-state coherence | Defect confirmed; fixed with a version check against shared MySQL state at query time |
 
 Most experiments run in-process with an in-memory vector store and SQLite, as single deterministic trials. They show that failure modes exist and that fixes address them, not how often they occur.
 
@@ -366,7 +366,7 @@ Most experiments run in-process with an in-memory vector store and SQLite, as si
 ```powershell
 python -m pytest tests/ -v
 ```
-271 tests passed at the last full run. Fast backends (hashing embedder, fake LLM, in-memory store, SQLite) are forced for every test.
+276 tests passed at the last full run. Fast backends (hashing embedder, fake LLM, in-memory store, SQLite) are forced for every test.
 
 **When you add a new `Settings` field, add a safe default in two places**, or your real `.env` will leak into tests:
 1. `distriquery/test_support.py` → `test_settings()` (tests that build their own `Pipeline`)
@@ -379,8 +379,8 @@ python -m pytest tests/ -v
 Open defects and limitations, most important first:
 
 1. **Cache scope.** Requests with a `source` filter bypass the semantic cache entirely, and the cache is in-memory, so it is lost on restart. Entries are keyed by `(top_k, rerank, use_agent)` and capped at 256.
-2. **Visual index is not invalidated across processes.** Removing it inside `ingest_video` runs in the worker, but the index lives in the API process. After a re-upload, re-run `POST /documents/{id}/visual-index`, and restart the API if in doubt. It is also lost on API restart.
-3. **Chunk-count fingerprint.** It catches added or removed content but not an edit that keeps the same number of chunks. A content hash would be stronger.
+2. **Visual index is in API memory.** It is lost on API restart and must be rebuilt with `POST /documents/{id}/visual-index`. After a re-upload, a stale index is dropped at query time by comparing its build version with the document version in MySQL, so visual citations are skipped until the index is rebuilt.
+3. **Cache fingerprint.** It combines the tenant's document versions and document count from MySQL (supplied by the API) with the chunk count from Qdrant, so a re-upload that keeps the same chunk count is detected. A content edit made outside the upload endpoint would not be.
 4. **Version gate limits.** It has a check-then-act race, so concurrent workers are untested. If a newer event is dead-lettered, the corpus stays at the older state. The out-of-order scenario requires event content bound to its version, which in-place file overwrite (the current upload behaviour) does not give you.
 5. **Query rewriting is experimental.** With a 3B local model it sometimes refuses or invents details. The refusal fallback handles refusals, not drift. A benefit to retrieval was not demonstrated, so it is off by default.
 6. **BM25 is rebuilt on every query**, which is linear in corpus size.
@@ -409,7 +409,7 @@ distriquery/
   config.py  test_support.py
 scripts/               ingestion_worker.py, inspect_dlq.py, run_evaluation.py,
                        run_generation_evaluation.py, ask.py
-tests/                 271 tests
+tests/                 276 tests
 docker/                Docker Compose (MySQL, Kafka, Qdrant)
 sample_data/           synthetic four-chunk test document
 paper/                 IEEE conference paper draft (main.tex, references.bib)
@@ -419,7 +419,6 @@ paper/                 IEEE conference paper draft (main.tex, references.bib)
 
 ## Roadmap
 
-- Make visual-index invalidation work across processes with a shared content fingerprint.
 - Run the fault suite against live Kafka and Qdrant with process-kill injection and several workers, over randomised timings.
 - Evaluate retrieval on a public benchmark subset with confidence intervals.
 - Calibrate the LLM judge against human labels.

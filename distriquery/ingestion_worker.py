@@ -22,6 +22,10 @@ from distriquery.tenancy import get_pipeline_for_tenant
 from distriquery.content_type import is_video_file
 
 
+# Errors that retrying cannot fix: skip straight to the dead-letter queue.
+NON_RETRYABLE_ERRORS = (FileNotFoundError, PermissionError)
+
+
 def process_event(event: dict, db=None) -> int:
     event_id = event["event_id"]
     tenant_id = event["tenant_id"]
@@ -108,6 +112,8 @@ def handle_event_with_retries(
             return True
         except Exception as e:
             last_exception = e
+            if isinstance(e, NON_RETRYABLE_ERRORS):
+                break  # permanent failure: don't burn the remaining attempts
             if attempt < max_retries and backoff_seconds > 0:
                 time.sleep(backoff_seconds * (2 ** (attempt - 1)))
 

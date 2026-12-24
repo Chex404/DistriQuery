@@ -154,3 +154,39 @@ def test_different_options_do_not_share_an_entry():
 
     assert cache.get("what is the weather forecast", 1, options=(None, None, False)) is None
     assert cache.get("what is the weather forecast", 1, options=(None, None, True)) == "agent answer"
+
+
+def test_same_chunk_count_edit_is_detected_via_shared_fingerprint(tmp_path):
+    """An edit that keeps the chunk count must still invalidate the cache when the
+    caller supplies a shared-state fingerprint (the API passes document versions)."""
+    from distriquery.pipeline import Pipeline
+    from distriquery.test_support import test_settings
+
+    pipeline = Pipeline(settings=test_settings(semantic_cache_enabled=True, semantic_cache_threshold=0.9))
+    doc = tmp_path / "doc.txt"
+    doc.write_text("Kafka is a distributed event streaming platform.")
+    pipeline.ingest_document(str(doc))
+
+    first = pipeline.answer("What is Kafka?", corpus_fingerprint=(1, 1))
+    assert first.retrieval.cache_hit is False
+    assert pipeline.answer("What is Kafka?", corpus_fingerprint=(1, 1)).retrieval.cache_hit is True
+
+    # document version bumped (re-upload), chunk count unchanged
+    assert pipeline.answer("What is Kafka?", corpus_fingerprint=(1, 2)).retrieval.cache_hit is False
+
+
+def test_cache_hit_reports_measured_lookup_latency(tmp_path):
+    from distriquery.pipeline import Pipeline
+    from distriquery.test_support import test_settings
+
+    pipeline = Pipeline(settings=test_settings(semantic_cache_enabled=True, semantic_cache_threshold=0.9))
+    doc = tmp_path / "doc.txt"
+    doc.write_text("Kafka is a distributed event streaming platform.")
+    pipeline.ingest_document(str(doc))
+
+    pipeline.answer("What is Kafka?")
+    hit = pipeline.answer("What is Kafka?")
+
+    assert hit.retrieval.cache_hit is True
+    assert hit.metrics["latency_ms"]["retrieval"] > 0.0
+    assert hit.metrics["latency_ms"]["generation"] == 0.0

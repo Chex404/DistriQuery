@@ -166,3 +166,45 @@ def test_handle_event_with_retries_sends_to_dlq_after_exhausting_attempts(tmp_pa
     assert document.status == "failed"
 
     reset_registry()
+
+def test_non_retryable_error_goes_to_dlq_after_one_attempt(monkeypatch):
+    from distriquery import ingestion_worker as iw
+
+    calls = {"n": 0}
+
+    def boom(event, db=None):
+        calls["n"] += 1
+        raise FileNotFoundError("gone")
+
+    monkeypatch.setattr(iw, "process_event", boom)
+    monkeypatch.setattr(iw, "mark_document_failed", lambda *a, **k: None)
+    producer = FakeProducer()
+
+    ok = iw.handle_event_with_retries(
+        {"event_id": "e", "document_id": 1}, producer, max_retries=3, backoff_seconds=0
+    )
+
+    assert ok is False
+    assert calls["n"] == 1
+    assert len(producer.sent_events) == 1
+
+
+def test_retryable_error_uses_all_attempts(monkeypatch):
+    from distriquery import ingestion_worker as iw
+
+    calls = {"n": 0}
+
+    def flaky(event, db=None):
+        calls["n"] += 1
+        raise RuntimeError("transient")
+
+    monkeypatch.setattr(iw, "process_event", flaky)
+    monkeypatch.setattr(iw, "mark_document_failed", lambda *a, **k: None)
+    producer = FakeProducer()
+
+    ok = iw.handle_event_with_retries(
+        {"event_id": "e", "document_id": 1}, producer, max_retries=3, backoff_seconds=0
+    )
+
+    assert ok is False
+    assert calls["n"] == 3

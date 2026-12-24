@@ -227,3 +227,19 @@ def test_rewriter_is_not_called_for_tool_routed_questions():
     payload = pipeline.answer("What is 12 + 7?", use_agent=True)
 
     assert payload.retrieval.strategy == "tool"
+
+def test_stale_visual_index_is_dropped_when_document_version_changes():
+    from distriquery.pipeline import Pipeline
+    from distriquery.test_support import test_settings
+
+    pipeline = Pipeline(settings=test_settings())
+    pipeline.visual_indexes["uploads/2/v.mp4"] = object()
+    pipeline.visual_index_versions["uploads/2/v.mp4"] = 1
+
+    # same version: kept
+    assert pipeline.drop_stale_visual_indexes({"uploads/2/v.mp4": 1}) == []
+    assert "uploads/2/v.mp4" in pipeline.visual_indexes
+
+    # re-uploaded (version bumped by the API): dropped
+    assert pipeline.drop_stale_visual_indexes({"uploads/2/v.mp4": 2}) == ["uploads/2/v.mp4"]
+    assert "uploads/2/v.mp4" not in pipeline.visual_indexes

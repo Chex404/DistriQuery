@@ -126,6 +126,7 @@ class Pipeline:
 
         self.multi_hop_retriever = MultiHopRetriever(self.retriever, max_hops=self.settings.max_hops)
         self.visual_indexes = {}  # video_path -> VisualFrameIndex, built on demand
+        self.visual_index_versions = {}  # video_path -> document version the index was built from
 
         self.query_rewriter = (
             get_query_rewriter(self.settings.query_rewriter_backend, llm_client=self.llm_client)
@@ -211,21 +212,30 @@ class Pipeline:
         include_visual: bool = False,
         visual_top_k: int = 1,
         visual_min_score: float = None,
+        corpus_fingerprint=None,
     ) -> AnswerPayload:
         if self.semantic_cache is not None and source_filter is None:
             cache_options = (top_k, rerank, use_agent)
-            cached = self.semantic_cache.get(question, len(self.vector_store), cache_options)
+            # The fingerprint combines (optionally) a caller-supplied value read
+            # from shared metadata (the API passes document versions from MySQL,
+            # which also catches an edit that keeps the same chunk count) with the
+            # chunk count read from the shared vector store.
+            fingerprint = (corpus_fingerprint, len(self.vector_store))
+            lookup_start = time.perf_counter()
+            cached = self.semantic_cache.get(question, fingerprint, cache_options)
+            lookup_ms = (time.perf_counter() - lookup_start) * 1000
             if cached is not None:
                 payload = replace(
                     cached,
                     retrieval=replace(cached.retrieval, cache_hit=True),
-                    metrics={"latency_ms": {"retrieval": 0.0, "rerank": 0.0, "generation": 0.0}},
+                    # Measured cache lookup time (embedding + scan), not a hard-coded zero.
+                    metrics={"latency_ms": {"retrieval": round(lookup_ms, 2), "rerank": 0.0, "generation": 0.0}},
                 )
             else:
                 payload = self._answer_uncached(
                     question, top_k=top_k, rerank=rerank, use_agent=use_agent, source_filter=source_filter
                 )
-                self.semantic_cache.put(question, payload, len(self.vector_store), cache_options)
+                self.semantic_cache.put(question, payload, fingerprint, cache_options)
         else:
             payload = self._answer_uncached(
                 question, top_k=top_k, rerank=rerank, use_agent=use_agent, source_filter=source_filter
@@ -357,7 +367,9 @@ class Pipeline:
             },
         )
 
-    def build_visual_index(self, video_path: str, output_dir: str, min_score: float = None) -> int:
+    def build_visual_index(
+        self, video_path: str, output_dir: str, min_score: float = None, version: int = None
+    ) -> int:
         encoder = get_clip_encoder(self.settings.clip_backend, model_name=self.settings.clip_model)
         effective_min_score = min_score if min_score is not None else self.settings.clip_min_score
         index = build_visual_index_from_video(
@@ -368,7 +380,23 @@ class Pipeline:
         )
         index._min_score = effective_min_score  # applied after extraction, so frames don't need re-encoding
         self.visual_indexes[video_path] = index
+        self.visual_index_versions[video_path] = version
         return len(index)
+
+    def drop_stale_visual_indexes(self, current_versions: dict) -> list:
+        """Drops any visual index built from an older document version than the
+        one in the shared metadata DB. ingest_video() runs in the WORKER process
+        and cannot clear this API-process memory, so staleness is detected here,
+        against shared state, at query time. Returns the dropped video paths."""
+        dropped = []
+        for path in list(self.visual_indexes):
+            built = self.visual_index_versions.get(path)
+            current = current_versions.get(path)
+            if built is None or current is None or built != current:
+                self.visual_indexes.pop(path, None)
+                self.visual_index_versions.pop(path, None)
+                dropped.append(path)
+        return dropped
     
     def search_visual(self, video_path: str, text_query: str, top_k: int = 3, min_score: float = None):
         """Searches a PREVIOUSLY built visual index (via build_visual_index())

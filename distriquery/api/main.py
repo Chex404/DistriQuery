@@ -147,14 +147,27 @@ def get_document_status(
 @app.post("/query")
 def query(
     request: QueryRequest,
+    db: Session = Depends(get_db),
     tenant: Tenant = Depends(get_current_tenant),
     pipeline: Pipeline = Depends(get_tenant_pipeline),
 ):
     if not request.question.strip():
         raise HTTPException(status_code=400, detail="'question' must not be empty")
 
+    if request.include_visual and pipeline.visual_indexes:
+        # The worker re-ingests in a different process, so check the shared
+        # DB version and drop any visual index built from an older upload.
+        rows = db.query(Document.source, Document.version).filter(Document.tenant_id == tenant.id).all()
+        pipeline.drop_stale_visual_indexes({src: ver for src, ver in rows})
+
+    # Shared-state corpus fingerprint: (document count, sum of document versions).
+    # A re-upload bumps a version even when the chunk count stays the same.
+    doc_rows = db.query(Document.version).filter(Document.tenant_id == tenant.id).all()
+    corpus_fingerprint = (len(doc_rows), sum(v for (v,) in doc_rows))
+
     payload = pipeline.answer(
         request.question,
+        corpus_fingerprint=corpus_fingerprint,
         top_k=request.top_k,
         rerank=request.rerank,
         use_agent=request.use_agent,
@@ -180,6 +193,8 @@ def build_visual_index(
         raise HTTPException(status_code=404, detail="Document not found")
 
     output_dir = str(Path(document.source).parent / "frames" / Path(document.source).stem)
-    frame_count = pipeline.build_visual_index(document.source, output_dir=output_dir)
+    frame_count = pipeline.build_visual_index(
+        document.source, output_dir=output_dir, version=document.version
+    )
 
     return {"document_id": document.id, "frames_indexed": frame_count}
