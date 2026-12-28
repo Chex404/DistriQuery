@@ -26,6 +26,7 @@ class Tenant(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     name = Column(String(255), unique=True, nullable=False)
+    # Holds the SHA-256 hex digest of the tenant's API key (64 chars), never the plaintext key.
     api_key = Column(String(64), unique=True, nullable=False, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 

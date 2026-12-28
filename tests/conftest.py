@@ -8,6 +8,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from distriquery.api.main import app, get_kafka_producer
+from distriquery.security import hash_api_key
 from distriquery.db.models import Tenant
 from distriquery.db.session import Base, get_db
 from distriquery.tenancy import reset_registry
@@ -102,11 +103,11 @@ def create_tenant_helper(db_session_factory):
         db = db_session_factory()
         try:
             api_key = secrets.token_hex(16)
-            tenant = Tenant(name=name, api_key=api_key)
+            tenant = Tenant(name=name, api_key=hash_api_key(api_key))  # only the hash is stored
             db.add(tenant)
             db.commit()
             db.refresh(tenant)
-            return tenant.id, tenant.api_key
+            return tenant.id, api_key  # callers need the plaintext key to authenticate
         finally:
             db.close()
 

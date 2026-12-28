@@ -143,6 +143,19 @@ class QdrantVectorStore(VectorStore):
                 collection_name=collection_name,
                 vectors_config=VectorParams(size=dim, distance=Distance.COSINE),
             )
+        else:
+            # Fail early with a clear message if the collection was created with a
+            # different embedding size (for example after switching EMBEDDING_BACKEND).
+            try:
+                existing_dim = self._client.get_collection(collection_name).config.params.vectors.size
+            except AttributeError:
+                existing_dim = None  # named-vector config: nothing to compare
+            if existing_dim is not None and existing_dim != dim:
+                raise ValueError(
+                    f"Qdrant collection '{collection_name}' stores {existing_dim}-dimension vectors, "
+                    f"but the current embedder produces {dim}. Set EMBEDDING_BACKEND/EMBEDDING_DIM to "
+                    f"match the collection, or delete the collection and re-ingest."
+                )
 
     def add(self, chunks: List[Chunk], vectors: np.ndarray) -> None:
         from qdrant_client.models import PointStruct

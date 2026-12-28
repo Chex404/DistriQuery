@@ -182,6 +182,8 @@ python scripts/init_db.py                      # create the MySQL tables (run on
 python scripts/create_tenant.py "Acme Corp"    # prints the tenant's API key
 ```
 
+The key is printed once; only its SHA-256 hash is stored in MySQL, so it cannot be shown again. If you have tenants created before this change, run `python scripts/hash_api_keys.py` once to hash their stored keys (their existing keys keep working).
+
 ### 6. Run (two terminals, both from the project root)
 ```powershell
 # Terminal 1: API
@@ -366,7 +368,7 @@ Most experiments run in-process with an in-memory vector store and SQLite, as si
 ```powershell
 python -m pytest tests/ -v
 ```
-276 tests passed at the last full run. Fast backends (hashing embedder, fake LLM, in-memory store, SQLite) are forced for every test.
+280 tests passed at the last full run. Fast backends (hashing embedder, fake LLM, in-memory store, SQLite) are forced for every test.
 
 **When you add a new `Settings` field, add a safe default in two places**, or your real `.env` will leak into tests:
 1. `distriquery/test_support.py` → `test_settings()` (tests that build their own `Pipeline`)
@@ -409,7 +411,7 @@ distriquery/
   config.py  test_support.py
 scripts/               ingestion_worker.py, inspect_dlq.py, run_evaluation.py,
                        run_generation_evaluation.py, ask.py
-tests/                 276 tests
+tests/                 280 tests
 docker/                Docker Compose (MySQL, Kafka, Qdrant)
 sample_data/           synthetic four-chunk test document
 paper/                 IEEE conference paper draft (main.tex, references.bib)
