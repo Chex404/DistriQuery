@@ -66,6 +66,20 @@ def health():
     return {"status": "ok"}
 
 
+def _safe_filename(filename) -> str:
+    """Reduce a client-supplied filename to a bare file name.
+
+    The name comes from the client, so it can contain directory parts
+    ("../1/policy.txt"), an absolute path ("/etc/x.txt", which pathlib's
+    `/` operator treats as REPLACING the base directory), or Windows
+    separators. Keep only the final component.
+    """
+    name = Path((filename or "").replace("\\", "/")).name
+    if name in ("", ".", ".."):
+        raise HTTPException(status_code=400, detail="Invalid file name.")
+    return name
+
+
 @app.post("/documents")
 def upload_document(
     file: UploadFile,
@@ -73,8 +87,9 @@ def upload_document(
     tenant: Tenant = Depends(get_current_tenant),
     producer=Depends(get_kafka_producer),
 ):
-    if not is_supported_file(file.filename):
-        extension = Path(file.filename).suffix.lower()
+    filename = _safe_filename(file.filename)
+    if not is_supported_file(filename):
+        extension = Path(filename).suffix.lower()
         raise HTTPException(
             status_code=400,
             detail=f"Unsupported file type '{extension}'.",
@@ -82,7 +97,10 @@ def upload_document(
     
     tenant_dir = _upload_dir() / str(tenant.id)
     tenant_dir.mkdir(parents=True, exist_ok=True)
-    dest_path = tenant_dir / file.filename
+    dest_path = tenant_dir / filename
+    # Defence in depth: the final path must stay inside this tenant's folder.
+    if tenant_dir.resolve() not in dest_path.resolve().parents:
+        raise HTTPException(status_code=400, detail="Invalid file name.")
     with dest_path.open("wb") as f:
         shutil.copyfileobj(file.file, f)
 

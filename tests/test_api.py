@@ -183,3 +183,45 @@ def test_uploading_unsupported_file_type_returns_400_not_500(client, create_tena
 
     assert response.status_code == 400
     assert "Unsupported file type" in response.json()["detail"]
+
+def test_upload_filename_cannot_escape_tenant_folder(client, create_tenant_helper, tmp_path):
+    """Regression: a client-supplied filename must not write outside the tenant's folder
+    (path traversal), neither via '../' nor via an absolute path."""
+    from pathlib import Path
+
+    tenant_id, api_key = create_tenant_helper(name="attacker")
+    other_id, _ = create_tenant_helper(name="victim")
+    headers = {"X-API-Key": api_key}
+
+    for evil_name in (f"../{other_id}/policy.txt", f"..\\{other_id}\\policy.txt"):
+        response = client.post(
+            "/documents",
+            files={"file": (evil_name, io.BytesIO(b"overwritten"), "text/plain")},
+            headers=headers,
+        )
+        assert response.status_code == 200
+        saved = Path(response.json()["source"])
+        assert saved.name == "policy.txt"
+        assert saved.parent.name == str(tenant_id)
+
+    absolute = tmp_path / "outside" / "evil.txt"
+    absolute.parent.mkdir()
+    response = client.post(
+        "/documents",
+        files={"file": (str(absolute), io.BytesIO(b"x"), "text/plain")},
+        headers=headers,
+    )
+    assert response.status_code == 200
+    assert not absolute.exists()
+    assert Path(response.json()["source"]).parent.name == str(tenant_id)
+
+
+def test_upload_rejects_empty_or_dot_filenames(client, create_tenant_helper):
+    _, api_key = create_tenant_helper(name="acme")
+    for bad in ("..", "."):
+        response = client.post(
+            "/documents",
+            files={"file": (bad, io.BytesIO(b"x"), "text/plain")},
+            headers={"X-API-Key": api_key},
+        )
+        assert response.status_code in (400, 422)
