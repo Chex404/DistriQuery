@@ -23,6 +23,7 @@ from distriquery.config import settings
 from distriquery.db.models import Document, Tenant
 from distriquery.db.session import get_db
 from distriquery.content_type import is_supported_file
+from distriquery.corpus import compute_corpus_fingerprint
 from distriquery.pipeline import Pipeline
 from distriquery.tenancy import get_pipeline_for_tenant
 
@@ -178,10 +179,10 @@ def query(
         rows = db.query(Document.source, Document.version).filter(Document.tenant_id == tenant.id).all()
         pipeline.drop_stale_visual_indexes({src: ver for src, ver in rows})
 
-    # Shared-state corpus fingerprint: (document count, sum of document versions).
-    # A re-upload bumps a version even when the chunk count stays the same.
-    doc_rows = db.query(Document.version).filter(Document.tenant_id == tenant.id).all()
-    corpus_fingerprint = (len(doc_rows), sum(v for (v,) in doc_rows))
+    # Shared-state corpus fingerprint over the tenant's INGESTED documents (id, version).
+    # It changes when an upload makes a document pending and again when the worker
+    # finishes, so an answer cached in between is discarded (see distriquery/corpus.py).
+    corpus_fingerprint = compute_corpus_fingerprint(db, tenant.id)
 
     payload = pipeline.answer(
         request.question,

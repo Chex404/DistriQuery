@@ -57,7 +57,7 @@ Tenants upload documents or videos, then ask questions and get answers with cita
 
 **Semantic cache (opt-in)**
 - Caches generated answers by question-embedding similarity (default threshold 0.95).
-- Invalidated using a fingerprint built from shared state (document versions from MySQL plus the chunk count from Qdrant), so it works across the API and worker processes.
+- Invalidated using a fingerprint built from shared state (ingested document versions from MySQL plus the chunk count from Qdrant), so it works across the API and worker processes.
 
 **Video-RAG (three modalities, one query)**
 - **Speech:** Whisper transcription → timestamped segments → temporal chunking.
@@ -313,7 +313,7 @@ Notes from testing on a 34-second news clip:
 | Reads during re-ingestion | Add-then-cleanup ordering: a reader sees the old version, then a mix, then the new version, never an empty set |
 | Worker failure | 3 attempts with exponential backoff, then `failed` status and a dead-letter event with the error. Permanent errors (missing file, permission denied) skip the remaining retries |
 | Out-of-order events | Event carries the document `version`; events older than the document's current version are skipped (needs a single worker, and assumes event content is bound to its version) |
-| Cache staleness | Fingerprint is built from shared state (document versions from MySQL plus the chunk count from Qdrant), not a process-local counter |
+| Cache staleness | Fingerprint is built from shared state (ingested document versions from MySQL plus the chunk count from Qdrant), not a process-local counter |
 | Tenant isolation | One pipeline and one Qdrant collection per tenant |
 
 **Cross-process rule.** The API and the worker have separate memory. Never use an in-memory counter to coordinate them; read shared state (Qdrant, MySQL) instead. Two bugs came from breaking this rule.
@@ -368,7 +368,7 @@ Most experiments run in-process with an in-memory vector store and SQLite, as si
 ```powershell
 python -m pytest tests/ -v
 ```
-280 tests passed at the last full run. Fast backends (hashing embedder, fake LLM, in-memory store, SQLite) are forced for every test.
+282 tests passed at the last full run. Fast backends (hashing embedder, fake LLM, in-memory store, SQLite) are forced for every test.
 
 **When you add a new `Settings` field, add a safe default in two places**, or your real `.env` will leak into tests:
 1. `distriquery/test_support.py` → `test_settings()` (tests that build their own `Pipeline`)
@@ -382,7 +382,7 @@ Open defects and limitations, most important first:
 
 1. **Cache scope.** Requests with a `source` filter bypass the semantic cache entirely, and the cache is in-memory, so it is lost on restart. Entries are keyed by `(top_k, rerank, use_agent)` and capped at 256.
 2. **Visual index is in API memory.** It is lost on API restart and must be rebuilt with `POST /documents/{id}/visual-index`. After a re-upload, a stale index is dropped at query time by comparing its build version with the document version in MySQL, so visual citations are skipped until the index is rebuilt.
-3. **Cache fingerprint.** It combines the tenant's document versions and document count from MySQL (supplied by the API) with the chunk count from Qdrant, so a re-upload that keeps the same chunk count is detected. A content edit made outside the upload endpoint would not be.
+3. **Cache fingerprint.** It combines a hash of the tenant's *ingested* documents (id and version, from MySQL, supplied by the API) with the chunk count from Qdrant. Only ingested documents count, so the fingerprint changes when an upload makes a document pending and again when the worker finishes; an answer cached while a re-upload is still being processed is discarded afterwards. A content edit made outside the upload endpoint would not be detected.
 4. **Version gate limits.** It has a check-then-act race, so concurrent workers are untested. If a newer event is dead-lettered, the corpus stays at the older state. The out-of-order scenario requires event content bound to its version, which in-place file overwrite (the current upload behaviour) does not give you.
 5. **Query rewriting is experimental.** With a 3B local model it sometimes refuses or invents details. The refusal fallback handles refusals, not drift. A benefit to retrieval was not demonstrated, so it is off by default.
 6. **BM25 is rebuilt on every query**, which is linear in corpus size.
@@ -411,7 +411,7 @@ distriquery/
   config.py  test_support.py
 scripts/               ingestion_worker.py, inspect_dlq.py, run_evaluation.py,
                        run_generation_evaluation.py, ask.py
-tests/                 280 tests
+tests/                 282 tests
 docker/                Docker Compose (MySQL, Kafka, Qdrant)
 sample_data/           synthetic four-chunk test document
 paper/                 IEEE conference paper draft (main.tex, references.bib)
